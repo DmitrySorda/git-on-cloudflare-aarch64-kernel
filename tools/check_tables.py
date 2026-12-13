@@ -117,6 +117,32 @@ def x86_huff_defines(path):
     return defines
 
 
+def x86_deflate_tables(path):
+    """len_base/len_extra/dist_base/dist_extra из src/deflate.asm."""
+    text = pathlib.Path(path).read_text(encoding="utf-8")
+
+    def numbers(label):
+        block = text.split(label + ":")[1].split("\n", 1)[0]
+        block = block.split(";")[0]
+        return [int(item, 0) for item in re.findall(r"[-0-9]+", block)]
+
+    return (numbers("len_base"), numbers("len_extra"), numbers("dist_base"),
+            numbers("dist_extra"))
+
+
+def x86_inflate_cl_order(path):
+    """inf_cl_order из src/inflate.asm: строка «db ...» после метки."""
+    text = pathlib.Path(path).read_text(encoding="utf-8")
+    rest = text.split("\ninf_cl_order:", 1)[1]
+    for line in rest.splitlines():
+        line = line.split(";")[0].strip()
+        if line.startswith("db"):
+            values = line[2:].strip()
+            return bytes(int(item.strip())
+                         for item in values.split(",") if item.strip())
+    raise SystemExit("inflate.asm: за inf_cl_order нет строки db")
+
+
 def x86_delta_equ(path):
     """DELTA_* equ из delta.asm: разбираются только числовые значения."""
     text = pathlib.Path(path).read_text(encoding="utf-8")
@@ -211,6 +237,54 @@ def main():
         limit = 1 << (32 - equ["DELTA_GEN_BITS"])
         ok &= check("delta маска/предел поколений", words_delta[len(wanted):],
                     [mask, limit])
+
+        # --- deflate: таблицы длин/расстояний и константы сжатия ---
+        len_base, len_extra, dist_base, dist_extra = x86_deflate_tables(
+            x86dir / "src" / "deflate.asm")
+        if (len(len_base), len(len_extra), len(dist_base), len(dist_extra)) != \
+                (29, 29, 30, 30):
+            raise SystemExit("deflate.asm: таблицы разобраны неверно %s"
+                             % ((len(len_base), len(len_extra),
+                                 len(dist_base), len(dist_extra)),))
+        expected = bytearray()
+        for value in len_base:
+            expected += value.to_bytes(2, "little")
+        expected += bytes(len_extra)
+        for value in dist_base:
+            expected += value.to_bytes(4, "little")
+        expected += bytes(dist_extra)
+        a64_rodata = dump_rodata(args.objcopy, objdir / "deflate.o", workdir)
+        x86_rodata = elf_rodata(x86objdir / "deflate.o")
+        ok &= check("deflate .rodata x86-64", x86_rodata[:len(expected)],
+                    bytes(expected))
+        ok &= check("deflate таблицы байт в байт", a64_rodata[:len(expected)],
+                    bytes(expected))
+        consts_at = (len(expected) + 3) & ~3   # .align 4 перед defl_consts
+        words_consts = [
+            int.from_bytes(a64_rodata[consts_at + 4 * index:
+                                      consts_at + 4 * index + 4], "little")
+            for index in range(8)
+        ]
+        defl_defines = x86_huff_defines(x86dir / "src" / "deflate.asm")
+        wanted_defl = ("CHAIN_MAX", "LAZY_MAX", "WINDOW")
+        if any(name not in defl_defines for name in wanted_defl):
+            raise SystemExit("deflate.asm: не все %s найдены" % (wanted_defl,))
+        huff_defines = x86_huff_defines(x86dir / "src" / "huff.asm")
+        ok &= check("deflate константы сжатия", words_consts,
+                    [defl_defines["CHAIN_MAX"], defl_defines["LAZY_MAX"],
+                     defl_defines["WINDOW"], huff_defines["TOK_MAX"],
+                     huff_defines["LIT_N"], huff_defines["DIST_N"],
+                     huff_defines["MAX_BITS"], huff_defines["CLC_BITS"]])
+
+        # --- inflate: порядок полей алфавита кодов длин ---
+        inf_order = x86_inflate_cl_order(x86dir / "src" / "inflate.asm")
+        if len(inf_order) != 19:
+            raise SystemExit("inflate.asm: в inf_cl_order %d байт"
+                             % len(inf_order))
+        a64_rodata = dump_rodata(args.objcopy, objdir / "inflate.o", workdir)
+        ok &= check("inflate cl_order[19]", a64_rodata[:19], inf_order)
+        x86_rodata = elf_rodata(x86objdir / "inflate.o")
+        ok &= check("inflate .rodata x86-64", x86_rodata[:19], inf_order)
 
     if not ok:
         print("check-tables: FAIL")

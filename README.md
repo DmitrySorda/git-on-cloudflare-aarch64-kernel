@@ -25,8 +25,15 @@
 | ofsdelta | `src/ofsdelta.S` | `ofs_delta_distance` | 23 |
 | delta | `src/delta.S` | `delta_varint`, `delta_insert_instr`, `delta_copy_instr`, `delta_emit_copies`, `delta_flush_literals`, `delta_match_len`, `delta_hash4`, `delta_create`, `delta_apply`, `delta_varint_at` | 155 |
 | huff (7а) | `src/huff.S` | `huff_lengths`, `huff_pick_min`, `huff_codes` | 48 |
+| deflate (7б) | `src/deflate.S` | `deflate_fixed`, `deflate_dyn`, `deflate_dyn_lim`, `deflate_multi`, `put_bits`, `put_huff`, `put_literal`, `put_match`, `lz_tokenize`, `lz_token_body`, `count_tokens`, `build_clc`, `cost_fixed`, `cost_dynamic`, `emit_block`, `emit_dynamic`, `chain_*`, `hash_at` | 264 |
+| inflate (7б) | `src/inflate.S` | `inflate`, `inflate_lim`, `get_bits`, `huff_decode`, `inf_fixed_tables`, `inf_dynamic_tables`, `inf_stored`, `inf_copy_match`, `inf_fast_build`, `inf_fast_decode`, `inf_peek`, `inf_skip` | 615 |
 
-Отчёт по партии 3 (модули 6 и 7а) — `build/port-batch3-progress.md`.
+Модуль 7 (huff + deflate + inflate) перенесён целиком: сжатие и разжатие
+zlib-потоков на одних и тех же входах дают с x86-64 ядром одинаковые байты
+(дифференциал 2 023 047 байт).
+
+Отчёты по партиям: `build/port-batch3-progress.md` (модули 6 и 7а),
+`build/port-batch4-progress.md` (модуль 7б: deflate и inflate).
 
 ## Быстрый старт
 

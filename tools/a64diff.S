@@ -559,6 +559,142 @@ _start:
     b       .Ld_huff
 .Ld_huff_done:
 
+    // ===== deflate: сжатие на одних и тех же входах =====
+    // Раскладка совпадает с tools/x86diff.asm: на каждый вход четыре прогона
+    // (фиксированный блок, динамический, предел из таблицы, малый предел),
+    // каждый пишет 8-байтную длину и следом байты потока.
+    adrp    x20, defl_tab
+    add     x20, x20, :lo12:defl_tab
+    adrp    x21, defl_count
+    add     x21, x21, :lo12:defl_count
+    ldr     x21, [x21]
+    adrp    x25, defl_buf
+    add     x25, x25, :lo12:defl_buf
+    mov     x22, #0
+.Ld_defl:
+    cmp     x22, x21
+    b.hs    .Ld_defl_done
+    mov     x9, #96
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    ldr     x0, [x23, #0]            // фиксированный блок
+    ldr     x1, [x23, #8]
+    mov     x2, x25
+    bl      deflate_fixed
+    str     x0, [x19], #8
+    mov     x1, x0
+    mov     x0, x25
+    bl      .Lcopy_out
+    ldr     x0, [x23, #0]            // динамический блок
+    ldr     x1, [x23, #8]
+    mov     x2, x25
+    bl      deflate_dyn
+    str     x0, [x19], #8
+    mov     x1, x0
+    mov     x0, x25
+    bl      .Lcopy_out
+    ldr     x0, [x23, #0]            // несколько блоков по пределу
+    ldr     x1, [x23, #8]
+    mov     x2, x25
+    ldr     w3, [x23, #64]
+    bl      deflate_dyn_lim
+    str     x0, [x19], #8
+    mov     x1, x0
+    mov     x0, x25
+    bl      .Lcopy_out
+    ldr     x0, [x23, #0]            // и по сотне байт
+    ldr     x1, [x23, #8]
+    mov     x2, x25
+    ldr     w3, [x23, #88]
+    bl      deflate_dyn_lim
+    str     x0, [x19], #8
+    mov     x1, x0
+    mov     x0, x25
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_defl
+.Ld_defl_done:
+
+    // ===== inflate: разжатие на одних и тех же потоках =====
+    // Раскладка совпадает с tools/x86diff.asm: 8 байт кода возврата, 4 байта
+    // inf_err, 8 байт числа записанных байт, 8 байт смещения первого байта за
+    // zlib-потоком (только при успехе) и сам вывод.
+    adrp    x20, inf_tab
+    add     x20, x20, :lo12:inf_tab
+    adrp    x21, inf_count
+    add     x21, x21, :lo12:inf_count
+    ldr     x21, [x21]
+    adrp    x24, inf_buf
+    add     x24, x24, :lo12:inf_buf
+    adrp    x28, inf_err
+    add     x28, x28, :lo12:inf_err
+    mov     x22, #0
+.Ld_inf:
+    cmp     x22, x21
+    b.hs    .Ld_inf_done
+    mov     x9, #96
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    ldr     x25, [x23, #0]           // поток
+    ldr     x26, [x23, #8]           // его длина
+    mov     x0, x25
+    mov     x1, x26
+    mov     x2, x24
+    bl      inflate
+    mov     x11, x9                  // первый байт за zlib-потоком
+    mov     x27, x0                  // код возврата
+    str     x0, [x19], #8
+    ldr     w0, [x28]
+    str     w0, [x19], #4
+    adrp    x9, inf_out
+    add     x9, x9, :lo12:inf_out
+    ldr     x10, [x9]
+    sub     x10, x10, x24            // сколько байт записано
+    str     x10, [x19], #8
+    cmp     x27, #0
+    b.lt    .Ld_inf_pe
+    sub     x11, x11, x25            // смещение за потоком (только при успехе)
+    b       .Ld_inf_pe_save
+.Ld_inf_pe:
+    mov     x11, #0
+.Ld_inf_pe_save:
+    str     x11, [x19], #8
+    mov     x0, x24
+    mov     x1, x10
+    bl      .Lcopy_out
+    ldr     w9, [x23, #48]           // вместимость для inflate_lim
+    cbz     w9, .Ld_inf_next
+    mov     x0, x25
+    mov     x1, x26
+    mov     x2, x24
+    mov     w3, w9
+    bl      inflate_lim
+    mov     x11, x9
+    mov     x27, x0
+    str     x0, [x19], #8
+    ldr     w0, [x28]
+    str     w0, [x19], #4
+    adrp    x9, inf_out
+    add     x9, x9, :lo12:inf_out
+    ldr     x10, [x9]
+    sub     x10, x10, x24
+    str     x10, [x19], #8
+    cmp     x27, #0
+    b.lt    .Ld_inf_pe2
+    sub     x11, x11, x25
+    b       .Ld_inf_pe2_save
+.Ld_inf_pe2:
+    mov     x11, #0
+.Ld_inf_pe2_save:
+    str     x11, [x19], #8
+    mov     x0, x24
+    mov     x1, x10
+    bl      .Lcopy_out
+.Ld_inf_next:
+    add     x22, x22, #1
+    b       .Ld_inf
+.Ld_inf_done:
+
     // записать поток результатов и выйти
     adrp    x1, buf_out
     add     x1, x1, :lo12:buf_out
@@ -626,7 +762,9 @@ b64_6:   .ascii "QQ==QUJD"
 buf_a:      .space 11104
 buf_b:      .space 1000
 buf_tmp:    .space 8192             // коды примитивов и дельты (буфер вывода)
-buf_out:    .space 262144           // весь поток результатов
+buf_out:    .space 4194304          // весь поток результатов
+defl_buf:   .space 200000            // вывод дефлейта
+inf_buf:    .space 200000            // вывод инфлейта
 apply_buf:  .space 70000            // вывод delta_apply (копия 65536)
 big_base:   .space 262145           // база на пределе 262144/262145
 big_tgt:    .space 4096
@@ -636,6 +774,8 @@ blcount_buf:.space 256
 
     .section .note.GNU-stack,"",%progbits
 
+    .include "build/vectors_deflate.inc"
+    .include "build/vectors_inflate.inc"
     .include "build/vectors_ofsdelta.inc"
     .include "build/vectors_delta.inc"
     .include "build/vectors_huff.inc"

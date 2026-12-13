@@ -24,11 +24,12 @@ global _start
 %define A_LEN 11104
 %define B_LEN 1000
 %define OUT_LEN 512
+%define OUT_STREAM_LEN 4194304   ; весь поток результатов дифференциала
 
 section .bss
 buf_a:      resb A_LEN
 buf_b:      resb B_LEN
-buf_out:    resb 262144
+buf_out:    resb OUT_STREAM_LEN
 buf_tmp:    resb 8192
 apply_buf:  resb 70000
 big_base:   resb 262145
@@ -36,6 +37,8 @@ big_tgt:    resb 4096
 lens_buf:   resb 512
 codes_buf:  resb 2048
 blcount_buf: resb 256
+defl_buf:   resb 200000          ; вывод дефлейта (2*len+запас для 65536)
+inf_buf:    resb 200000          ; вывод инфлейта (вход до 65536 + запас)
 
 section .rodata
 str_abc:  db "abc"
@@ -548,6 +551,137 @@ _start:
     jmp     .d_huff
 .d_huff_done:
 
+    ; ===== deflate: сжатие на одних и тех же входах =====
+    extern deflate_fixed
+    extern deflate_dyn
+    extern deflate_dyn_lim
+    lea     rbx, [defl_tab]
+    mov     r13, [defl_count]
+    xor     rbp, rbp
+.d_defl:
+    cmp     rbp, r13
+    jae     .d_defl_done
+    imul    r14, rbp, 96
+    add     r14, rbx
+    mov     rdi, [r14 + 0]           ; фиксированный блок
+    mov     rsi, [r14 + 8]
+    lea     rdx, [defl_buf]
+    call    deflate_fixed
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [defl_buf]
+    mov     rcx, rax
+    call    .copy_out
+    mov     rdi, [r14 + 0]           ; динамический блок
+    mov     rsi, [r14 + 8]
+    lea     rdx, [defl_buf]
+    call    deflate_dyn
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [defl_buf]
+    mov     rcx, rax
+    call    .copy_out
+    mov     rdi, [r14 + 0]           ; несколько блоков (малый предел)
+    mov     rsi, [r14 + 8]
+    lea     rdx, [defl_buf]
+    mov     ecx, [r14 + 64]
+    call    deflate_dyn_lim
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [defl_buf]
+    mov     rcx, rax
+    call    .copy_out
+    mov     rdi, [r14 + 0]           ; тот же предел, но совсем малый
+    mov     rsi, [r14 + 8]
+    lea     rdx, [defl_buf]
+    mov     ecx, [r14 + 88]
+    call    deflate_dyn_lim
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [defl_buf]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_defl
+.d_defl_done:
+
+    ; ===== inflate: разжатие на одних и тех же потоках =====
+    ; На каждый случай: inflate (предела нет) и, если в записи задана
+    ; вместимость, inflate_lim. Раскладка прогона: 8 байт кода возврата,
+    ; 4 байта inf_err, 8 байт числа записанных байт, 8 байт смещения первого
+    ; байта за zlib-потоком (только при успехе, иначе 0) и сам вывод.
+    extern inflate
+    extern inflate_lim
+    extern inf_out
+    extern inf_err
+    lea     rbx, [inf_tab]
+    mov     r13, [inf_count]
+    xor     rbp, rbp
+.d_inf:
+    cmp     rbp, r13
+    jae     .d_inf_done
+    imul    r14, rbp, 96
+    add     r14, rbx
+    mov     rdi, [r14 + 0]
+    mov     rsi, [r14 + 8]
+    lea     rdx, [inf_buf]
+    call    inflate
+    mov     r15, rax
+    mov     [r12], rax
+    add     r12, 8
+    mov     eax, [inf_err]
+    mov     [r12], eax
+    add     r12, 4
+    mov     rax, [inf_out]
+    lea     rcx, [inf_buf]
+    sub     rax, rcx                 ; сколько байт записано
+    mov     [r12], rax
+    add     r12, 8
+    xor     edx, edx
+    test    r15, r15
+    js      .d_inf_pe
+    mov     rdx, r9
+    sub     rdx, [r14 + 0]           ; первый байт за zlib-потоком
+.d_inf_pe:
+    mov     [r12], rdx
+    add     r12, 8
+    lea     rsi, [inf_buf]
+    mov     rcx, rax
+    call    .copy_out
+    mov     ecx, [r14 + 48]          ; вместимость для inflate_lim
+    test    ecx, ecx
+    jz      .d_inf_next
+    mov     rdi, [r14 + 0]
+    mov     rsi, [r14 + 8]
+    lea     rdx, [inf_buf]
+    call    inflate_lim
+    mov     r15, rax
+    mov     [r12], rax
+    add     r12, 8
+    mov     eax, [inf_err]
+    mov     [r12], eax
+    add     r12, 4
+    mov     rax, [inf_out]
+    lea     rcx, [inf_buf]
+    sub     rax, rcx
+    mov     [r12], rax
+    add     r12, 8
+    xor     edx, edx
+    test    r15, r15
+    js      .d_inf_pe2
+    mov     rdx, r9
+    sub     rdx, [r14 + 0]
+.d_inf_pe2:
+    mov     [r12], rdx
+    add     r12, 8
+    lea     rsi, [inf_buf]
+    mov     rcx, rax
+    call    .copy_out
+.d_inf_next:
+    inc     rbp
+    jmp     .d_inf
+.d_inf_done:
+
     ; записать поток результатов и выйти
     lea     rsi, [buf_out]
     mov     rdx, r12
@@ -610,6 +744,8 @@ _start:
 
 section .note.GNU-stack noalloc noexec nowrite progbits
 
+%include "build/vectors_deflate_nasm.inc"
+%include "build/vectors_inflate_nasm.inc"
 %include "build/vectors_ofsdelta_nasm.inc"
 %include "build/vectors_delta_nasm.inc"
 %include "build/vectors_huff_nasm.inc"

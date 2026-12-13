@@ -75,6 +75,27 @@
   `huff_pick_min`, `huff_codes` (48 случаев). Дифференциал вырос до 141 651
   байта и по-прежнему совпадает байт в байт; `check-tables` дополнительно
   сверяет `cl_order`, размеры алфавитов Хаффмана и константы `DELTA_*`.
-  Подробный отчёт — `build/port-batch3-progress.md`. Не перенесено: `count_tokens`,
-  `build_clc`, `emit_block`, `emit_dynamic`, `deflate_dyn`/`deflate_multi`
-  (это 7б — им нужны `len_base`/`dist_base` и `put_bits` из `deflate.asm`).
+  Подробный отчёт — `build/port-batch3-progress.md`. Тогда осталось не
+  перенесено: `count_tokens`, `build_clc`, `emit_block`, `emit_dynamic`,
+  `deflate_dyn`/`deflate_multi` (это 7б — им нужны `len_base`/`dist_base` и
+  `put_bits` из `deflate.asm`); закрыто партией 4.
+- Партия 4 (2026-12-13): модуль 7 целиком. `src/deflate.S` — сжатие: битовый
+  вывод (`put_bits`/`put_huff`/`put_literal`/`put_match`), цепочки LZ77
+  (`hash_at`/`chain_insert`/`chain_find`/`chain_reset`), токенизация с
+  отложенным совпадением (`lz_tokenize`/`lz_token_body`), частоты
+  (`count_tokens`), таблица кодов длин (`build_clc`), стоимости
+  (`cost_fixed`/`cost_dynamic`), вывод блоков (`emit_block`/`emit_dynamic`) и
+  `deflate_fixed`/`deflate_dyn`/`deflate_dyn_lim`/`deflate_multi`.
+  `src/inflate.S` — разжатие: BTYPE 00/01/10, обрезка, NLEN, канонические коды
+  Хаффмана и быстрые таблицы на 9 бит, копирование совпадений, Adler-32, коды
+  `inf_err` 1..9 и предел раскрытия `inflate_lim`. Харнессы: deflate 264
+  проверки (132 прогона: фиксированный, динамический, предел 4096 и предел 100,
+  каждый ещё и обратным разбором своим `inflate`), inflate 615 проверок
+  (470 потоков: zlib всех уровней и стратегий, смешанные блоки, обрезка на
+  каждом байте первых 64 байт, битые потоки вручную, 332 фаззинг-случая).
+  Дифференциал вырос до 2 023 047 байт и совпадает байт в байт — включая
+  частичный вывод при отказах, коды ошибок и адрес первого байта за
+  zlib-потоком; `check-tables` дополнительно сверяет 237 байт таблиц
+  `len_base`/`len_extra`/`dist_base`/`dist_extra`, 8 констант сжатия и
+  `inf_cl_order` с x86-64 ядром. Подробный отчёт —
+  `build/port-batch4-progress.md`.
