@@ -19,9 +19,11 @@
 //   inf_copy_match: w0 = длина, w1 = расстояние (копирование с перекрытием).
 //   inf_fast_build: x0 = счётчики (16 dword, индексы 1..15), x1 = символы
 //                 (dword, канонический порядок), x2 = таблица на 512 записей
-//                 по 4 байта (символ в младших 16 битах, длина кода в битах
-//                 16..23, 0 — длиннее 9 бит). w0 = 1; 0 — счётчики
-//                 переполняют равенство Крафта (таблица обнуляется).
+//                 по 4 байта, x15 = метаданные символов (слово на символ).
+//                 Запись: биты 0..8 — символ, 9..12 — длина кода,
+//                 13..27 — база, 28..31 — добавочные биты; 0 в поле длины —
+//                 код длиннее девяти бит. w0 = 1; 0 — счётчики переполняют
+//                 равенство Крафта (таблица обнуляется).
 //   inf_fast_decode: x0 = таблица, x1 = символы, x2 = счётчики -> w0 = символ;
 //                 -1 — код не найден (inf_err = 5) или вход исчерпан (4).
 //   inf_peek:     w0 = до 9 бит потока (младший первым), w1 = сколько их
@@ -65,6 +67,57 @@
 inf_cl_order:
     .byte 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
 
+// Метаданные символов для быстрых таблиц (срез 36): слово на символ —
+// (база << 13) | (добавка << 28); база и добавочные биты длины для
+// 257..285 и расстояния для 0..29 (RFC 1951, 3.2.5). Значения те же, что у
+// len_base/len_extra/dist_base/dist_extra из deflate.S — их сверяет dump-тест
+// build/opt3/cmp_meta.py, а сами таблицы остаются на месте для точного пути.
+    .align 4
+    .global inf_lit_meta
+inf_lit_meta:
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+    .word 0, 24576, 32768, 40960, 49152, 57344, 65536, 73728
+    .word 81920, 268525568, 268541952, 268558336, 268574720, 537026560, 537059328, 537092096
+    .word 537124864, 805593088, 805658624, 805724160, 805789696, 1074290688, 1074421760, 1074552832
+    .word 1074683904, 1343250432, 1343512576, 1343774720, 1344036864, 2113536, 0, 0
+    .global inf_dist_meta
+inf_dist_meta:
+    .word 8192, 16384, 24576, 32768, 268476416, 268492800, 536944640, 536977408
+    .word 805445632, 805511168, 1074012160, 1074143232, 1342709760, 1342971904, 1611669504, 1612193792
+    .word 1881153536, 1882202112, 2151686144, 2153783296, 2424315904, 2428510208, 2701139968, 2709528576
+    .word 2986352640, 3003129856, 3288342528, 3321896960, 3623886848, 3690995712
+
     .section .bss
     .align 6
 // Быстрые таблицы разбора кодов (512 записей по 4 байта) — как в x86-64.
@@ -102,6 +155,8 @@ inf_cl_lens:    .space 19
 inf_cl_fast:    .space 128 * 4      // 7-битная таблица кодов длин
 inf_fast_ok:    .word 0             // 1 — быстрые таблицы построены
 inf_fixed_ok:   .word 0             // 1 — таблицы фиксированного блока уже собраны
+inf_cur_fixed:  .word 0             // 1 — текущий блок фиксированный (BTYPE=01)
+inf_fast_fixed: .word 0             // 1 — быстрые таблицы уже такие же, как у фикс. блока
 inf_ncl:        .word 0
 fx_len:         .word 0
 
@@ -399,8 +454,10 @@ inf_fast_build:
     lsr     w7, w7, w8              // первая запись: rev9(код << (9 - длина))
     mov     w8, #1
     lsl     w8, w8, w12             // шаг: 1 << длина
-    lsl     w9, w12, #16
-    orr     w9, w6, w9              // запись: символ | длина << 16
+    lsl     w9, w12, #9
+    orr     w9, w6, w9              // запись: символ | длина << 9
+    ldr     w16, [x15, w6, uxtw #2] // метаданные символа: база | добавка << 15
+    orr     w9, w9, w16
 .Lfb_fill:
     str     w9, [x2, w7, uxtw #2]
     add     w7, w7, w8
@@ -473,8 +530,7 @@ inf_fast_decode:
     ldr     x3, [x4]
     and     x3, x3, #0x1FF
     ldr     w5, [x10, x3, lsl #2]   // запись таблицы для этих 9 бит
-    lsr     w6, w5, #16
-    and     w6, w6, #0xFF           // длина кода
+    ubfx    w6, w5, #9, #4           // длина кода
     cbz     w6, .Lfd_slow
     ldr     x7, [x4]
     lsr     x7, x7, x6              // израсходовать длину кода
@@ -482,7 +538,7 @@ inf_fast_decode:
     ldr     x7, [x13]
     sub     x7, x7, x6
     str     x7, [x13]
-    and     w0, w5, #0xFFFF
+    and     w0, w5, #0x1FF
     ldp     x29, x30, [sp], #16
     ret
 .Lfd_slow:
@@ -1307,9 +1363,14 @@ inflate_body:
     bl      inf_stored
     b       .Lif_next
 .Lif_fixed:
+    mov     w10, #1
+    adrp    x9, inf_cur_fixed
+    str     w10, [x9, :lo12:inf_cur_fixed]
     bl      inf_fixed_tables
     b       .Lif_tables
 .Lif_dyn:
+    adrp    x9, inf_cur_fixed
+    str     wzr, [x9, :lo12:inf_cur_fixed]
     bl      inf_dynamic_tables
 .Lif_tables:
     // остатка вывода меньше 64 байт: быстрые таблицы не окупаются (обнуление и
@@ -1327,8 +1388,20 @@ inflate_body:
     adrp    x9, inf_fast_ok
     add     x9, x9, :lo12:inf_fast_ok
     str     wzr, [x9]
+    adrp    x9, inf_fast_fixed
+    add     x9, x9, :lo12:inf_fast_fixed
+    str     wzr, [x9]
     b       .Lif_tables_ready
 .Lif_build_tables:
+    // Фиксированный блок — тот же самый каждый раз: быстрые таблицы уже
+    // собраны по тем же счётчикам и символам, второй раз их не трогаем.
+    adrp    x9, inf_cur_fixed
+    ldr     w10, [x9, :lo12:inf_cur_fixed]
+    cbz     w10, .Lif_bt_do
+    adrp    x9, inf_fast_fixed
+    ldr     w10, [x9, :lo12:inf_fast_fixed]
+    cbnz    w10, .Lif_tables_ready
+.Lif_bt_do:
     // быстрые таблицы по тем же счётчикам и символам, что собрали построители
     adrp    x0, inf_lit_counts
     add     x0, x0, :lo12:inf_lit_counts
@@ -1336,6 +1409,8 @@ inflate_body:
     add     x1, x1, :lo12:inf_lit_sym
     adrp    x2, inf_fast_lit
     add     x2, x2, :lo12:inf_fast_lit
+    adrp    x15, inf_lit_meta
+    add     x15, x15, :lo12:inf_lit_meta
     bl      inf_fast_build
     adrp    x0, inf_dist_counts
     add     x0, x0, :lo12:inf_dist_counts
@@ -1343,9 +1418,21 @@ inflate_body:
     add     x1, x1, :lo12:inf_dist_sym
     adrp    x2, inf_fast_dist
     add     x2, x2, :lo12:inf_fast_dist
+    adrp    x15, inf_dist_meta
+    add     x15, x15, :lo12:inf_dist_meta
     bl      inf_fast_build
-    // Всё, что нужно горячему циклу, — в регистрах или в кадре: адреса
-    // медленного пути и таблиц добавок лежат в кадре со смещениями 128..184.
+    // Всё, что нужно горячему циклу, — в регистрах: таблицы он держит в x20/x27,
+    // а записи несут базу и добавку. В кадре со смещениями 128..152 лежат адреса
+    // медленного пути (символы и счётчики расстояний).
+    adrp    x9, inf_fast_ok
+    add     x9, x9, :lo12:inf_fast_ok
+    mov     w10, #1
+    str     w10, [x9]
+    adrp    x9, inf_cur_fixed
+    ldr     w10, [x9, :lo12:inf_cur_fixed]
+    adrp    x9, inf_fast_fixed
+    str     w10, [x9, :lo12:inf_fast_fixed]
+.Lif_tables_ready:
     adrp    x9, inf_lit_sym
     add     x9, x9, :lo12:inf_lit_sym
     str     x9, [sp, #128]           // символы литералов (медленный путь)
@@ -1358,23 +1445,6 @@ inflate_body:
     adrp    x9, inf_dist_counts
     add     x9, x9, :lo12:inf_dist_counts
     str     x9, [sp, #152]
-    adrp    x9, len_extra
-    add     x9, x9, :lo12:len_extra
-    str     x9, [sp, #160]
-    adrp    x9, len_base
-    add     x9, x9, :lo12:len_base
-    str     x9, [sp, #168]
-    adrp    x9, dist_base
-    add     x9, x9, :lo12:dist_base
-    str     x9, [sp, #176]
-    adrp    x9, dist_extra
-    add     x9, x9, :lo12:dist_extra
-    str     x9, [sp, #184]
-    adrp    x9, inf_fast_ok
-    add     x9, x9, :lo12:inf_fast_ok
-    mov     w10, #1
-    str     w10, [x9]
-.Lif_tables_ready:
     adrp    x20, inf_fast_lit
     add     x20, x20, :lo12:inf_fast_lit
     adrp    x27, inf_fast_dist
@@ -1398,6 +1468,12 @@ inflate_body:
 //   Инвариант входа: при входе в .Lif_decode в x22 не меньше 32 бит, а во
 //   входе не меньше восьми байт — поэтому дозаправка четырьмя байтами
 //   (в начале символа и в середине совпадения) безопасна.
+//   Срез 36: запись быстрой таблицы несёт всё, что нужно символу (биты 0..8 —
+//   символ, 9..12 — длина кода, 13..27 — база, 28..31 — добавочные биты),
+//   поэтому добавка к длине и расстояние берутся из уже прочитанной записи:
+//   ни похода в таблицы base/extra, ни загрузок из кадра в совпадении нет.
+//   Литерал идёт сквозным путём без ветвления назад: запись байта стоит
+//   вплотную перед началом цикла и проваливается в него.
 .Lif_sym:
     adrp    x9, inf_err
     add     x9, x9, :lo12:inf_err
@@ -1422,11 +1498,13 @@ inflate_body:
     adrp    x9, inf_in_end
     add     x9, x9, :lo12:inf_in_end
     ldr     x25, [x9]
+    b       .Lif_loop
+.Lif_litw:                          // литерал: запись байта и провал в цикл
+    strb    w10, [x23], #1
 .Lif_loop:
     cmp     x23, x26                 // под литерал место ещё есть?
     b.hs    .Lif_sym_slow
-    cmp     x22, #32                 // бит хватает на символ и добавки?
-    b.hs    .Lif_decode
+    tbnz    x22, #5, .Lif_decode     // бит хватает (не меньше 32)?
     sub     x9, x25, x24             // байт во входе
     cmp     x9, #8
     b.lo    .Lif_sym_slow
@@ -1437,53 +1515,31 @@ inflate_body:
 .Lif_decode:
     and     x9, x21, #0x1FF
     ldr     w10, [x20, x9, lsl #2]   // запись таблицы литералов и длин
-    ubfx    w11, w10, #16, #8        // длина кода
+    ubfx    w11, w10, #9, #4         // длина кода
     cbz     w11, .Lif_sym_slow       // код длиннее девяти бит
     lsr     x21, x21, x11            // код израсходован
     sub     x22, x22, x11
-    uxth    w28, w10                 // символ — младшие 16 бит записи
+    tbz     w10, #8, .Lif_litw       // символ 0..255 — литерал
+    and     w28, w10, #0x1FF
     cmp     w28, #256
-    b.hs    .Lif_wide
-    strb    w28, [x23], #1           // литерал: место гарантировано
-    b       .Lif_loop
-.Lif_wide:
     b.eq    .Lif_end_block           // 256 — конец блока
     cmp     w28, #286
     b.hs    .Lif_fast_bad            // 286/287 литералом быть не могут
-    b       .Lif_fast_match          // 257..285 — длина совпадения
-.Lif_end_block:
-    // конец блока: состояние в .bss, дальше прежний код
-    adrp    x9, inf_acc
-    add     x9, x9, :lo12:inf_acc
-    str     x21, [x9]
-    adrp    x9, inf_cnt
-    add     x9, x9, :lo12:inf_cnt
-    str     x22, [x9]
-    adrp    x9, inf_out
-    add     x9, x9, :lo12:inf_out
-    str     x23, [x9]
-    adrp    x9, inf_in
-    add     x9, x9, :lo12:inf_in
-    str     x24, [x9]
-    b       .Lif_next
-
 // --- совпадение целиком в горячем цикле ---
-// w28 = 257..285; x16 = длина, x13 = расстояние, x14 = источник.
-// Области чтения и записи не выходят за [inf_out_start, inf_out_end):
-// совпадение не длиннее 258 байт, а цикл пишет только ниже x26.
-// Расстояние дальше начала вывода — та же ошибка 6, что у inf_copy_match.
+// w10 = запись длины (символ 257..285), x16 = длина, x13 = расстояние,
+// x14 = источник. Области чтения и записи не выходят за
+// [inf_out_start, inf_out_end): совпадение не длиннее 258 байт, а цикл пишет
+// только ниже x26. Расстояние дальше начала вывода — та же ошибка 6, что у
+// inf_copy_match.
 .Lif_fast_match:
-    sub     w9, w28, #257
-    ldr     x12, [sp, #160]          // добавочные биты длины
-    ldr     x13, [sp, #168]          // база длины
-    ldrb    w11, [x12, w9, uxtw]
-    ldrh    w12, [x13, w9, uxtw #1]
+    ubfx    w12, w10, #28, #4        // добавочные биты длины
+    ubfx    w11, w10, #13, #15       // база длины
     mov     x13, x21
-    lsr     x21, x21, x11
-    sub     x22, x22, x11
-    lsl     x14, x21, x11
+    lsr     x21, x21, x12
+    sub     x22, x22, x12
+    lsl     x14, x21, x12
     sub     x13, x13, x14            // добавочные биты
-    add     x16, x12, x13            // длина совпадения
+    add     x16, x11, x13            // длина совпадения
     cmp     x22, #28                 // хватает на код расстояния и добавку?
     b.hs    .Lif_fast_dist
     ldr     w10, [x24], #4           // ещё четыре байта: их гарантирует цикл
@@ -1493,36 +1549,49 @@ inflate_body:
 .Lif_fast_dist:
     and     x9, x21, #0x1FF
     ldr     w10, [x27, x9, lsl #2]   // запись таблицы расстояний
-    ubfx    w11, w10, #16, #8
+    ubfx    w11, w10, #9, #4
     cbz     w11, .Lif_dc_scan        // код расстояния длиннее девяти бит
     lsr     x21, x21, x11
     sub     x22, x22, x11
-    uxth    w17, w10                 // символ расстояния
-.Lif_fast_dist_base:
-    ldr     x12, [sp, #176]          // база расстояния
-    ldr     x13, [sp, #184]          // добавочные биты расстояния
-    ldr     w10, [x12, w17, uxtw #2]
-    ldrb    w11, [x13, w17, uxtw]
+.Lif_fast_dist_base:                 // w10 = запись расстояния
+    ubfx    w12, w10, #28, #4        // добавочные биты расстояния
+    ubfx    w11, w10, #13, #15       // база расстояния
     mov     x13, x21
-    lsr     x21, x21, x11
-    sub     x22, x22, x11
-    lsl     x14, x21, x11
+    lsr     x21, x21, x12
+    sub     x22, x22, x12
+    lsl     x14, x21, x12
     sub     x13, x13, x14
-    add     x13, x10, x13            // расстояние
+    add     x13, x11, x13            // расстояние
     add     x9, x23, x16             // совпадение целиком влезает в буфер?
     cmp     x9, x26
     b.hi    .Lif_fast_full
     sub     x14, x23, x13            // источник
     cmp     x14, x19
     b.lo    .Lif_fast_far
-    // --- копирование совпадения: 16, 8, затем 4/2/1 байта ---
-    // Перекрытие допустимо только при расстоянии не меньше шага копии: тогда
-    // каждый блок читается из уже записанного раньше (в x86-64 ядре совпадение
-    // при расстоянии >= 8 копируется по 8 байт — семантика та же).
+    cmp     x16, #8
+    b.hs    .Lif_long                // длинное совпадение: блоками
+// --- короткое совпадение: длина меньше восьми (почти все) ---
+// Перекрытие допустимо только при расстоянии не меньше шага копии: тогда
+// каждый блок читается из уже записанного раньше (в x86-64 ядре совпадение
+// при расстоянии >= 8 копируется по 8 байт — семантика та же).
+.Lif_cp_tail:
     cmp     x13, #8
     b.lo    .Lif_cp_bytes
-    cmp     x16, #8
-    b.lo    .Lif_cp_tail
+    tbz     x16, #2, .Lif_cp_t2
+    ldr     w9, [x14], #4
+    str     w9, [x23], #4
+.Lif_cp_t2:
+    tbz     x16, #1, .Lif_cp_t1
+    ldrh    w9, [x14], #2
+    strh    w9, [x23], #2
+.Lif_cp_t1:
+    tbz     x16, #0, .Lif_loop
+    ldrb    w9, [x14], #1
+    strb    w9, [x23], #1
+    b       .Lif_loop
+.Lif_long:                           // длина не меньше восьми
+    cmp     x13, #8
+    b.lo    .Lif_cp_bytes
     cmp     x13, #16
     b.lo    .Lif_cp8
     b       .Lif_cp16
@@ -1540,21 +1609,7 @@ inflate_body:
     str     x9, [x23], #8
     sub     x16, x16, #8
     b       .Lif_cp8
-.Lif_cp_tail:                        // 0..7 байт, расстояние не меньше 8
-    cbz     x16, .Lif_loop
-    tbz     x16, #2, .Lif_cp_t2
-    ldr     w9, [x14], #4
-    str     w9, [x23], #4
-.Lif_cp_t2:
-    tbz     x16, #1, .Lif_cp_t1
-    ldrh    w9, [x14], #2
-    strh    w9, [x23], #2
-.Lif_cp_t1:
-    tbz     x16, #0, .Lif_loop
-    ldrb    w9, [x14], #1
-    strb    w9, [x23], #1
-    b       .Lif_loop
-.Lif_cp_bytes:                       // расстояние меньше 8: побайтово
+.Lif_cp_bytes:                       // расстояние меньше восьми: побайтово
     cbz     x16, .Lif_loop
 .Lif_cp_b1:
     ldrb    w9, [x14], #1
@@ -1562,6 +1617,21 @@ inflate_body:
     subs    x16, x16, #1
     b.ne    .Lif_cp_b1
     b       .Lif_loop
+.Lif_end_block:
+    // конец блока: состояние в .bss, дальше прежний код
+    adrp    x9, inf_acc
+    add     x9, x9, :lo12:inf_acc
+    str     x21, [x9]
+    adrp    x9, inf_cnt
+    add     x9, x9, :lo12:inf_cnt
+    str     x22, [x9]
+    adrp    x9, inf_out
+    add     x9, x9, :lo12:inf_out
+    str     x23, [x9]
+    adrp    x9, inf_in
+    add     x9, x9, :lo12:inf_in
+    str     x24, [x9]
+    b       .Lif_next
 .Lif_dc_scan:
     // Код расстояния длиннее девяти бит: разбор по счётчикам длин, как в
     // huff_decode, но биты берутся из регистров (в них не меньше 28 бит, а
@@ -1606,6 +1676,12 @@ inflate_body:
 .Lif_dc_found:
     add     w13, w13, w17
     ldr     w17, [x12, w13, uxtw #2] // символ расстояния
+    // Метаданные символа берутся из таблицы ПО СИМВОЛУ: быстрая таблица
+    // проиндексирована битами кода, и записи для кодов длиннее девяти бит в
+    // ней просто нет.
+    adrp    x10, inf_dist_meta
+    add     x10, x10, :lo12:inf_dist_meta
+    ldr     w10, [x10, w17, uxtw #2]
     b       .Lif_fast_dist_base
 .Lif_fast_bad:
     adrp    x9, inf_acc
