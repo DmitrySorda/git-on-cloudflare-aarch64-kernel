@@ -13,9 +13,22 @@
 - тесты — те же векторы, что строит `tools/vectors.py` основного проекта;
   прогон под `qemu-aarch64` (user-mode), без libc — только write/exit.
 
+## Модули
+
+| модуль | файл | символы | случаи в харнессе |
+|--------|------|---------|-------------------|
+| crc32 | `src/crc32.S` | `crc32_update`, `crc32_finish` | 16 |
+| adler32 | `src/adler32.S` | `adler32_update` | 43 |
+| sha1 | `src/sha1.S` | `sha1` | 33 |
+| sha256 | `src/sha256.S` | `sha256` | 33 |
+| b64 | `src/b64.S` | `b64_decode`, `b64_encode` | 93 |
+
 ## Быстрый старт
 
     scripts/bootstrap.sh   # качает qemu-user и binutils-aarch64 (без root)
-    make test              # векторы + сборка + прогон под qemu
+    make test              # векторы + сборка + прогон всех харнессов под qemu
+    make check-tables      # таблицы/константы против x86-64 ядра (побайтово)
+    make diff-x86          # x86-64 и AArch64 ядра на одних входах, байт в байт
+    make                   # всё перечисленное подряд
 
 План порта и порядок модулей — `docs/PORTING.md`.

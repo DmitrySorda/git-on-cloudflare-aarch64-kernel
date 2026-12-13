@@ -13,18 +13,18 @@
     .align 4
     .global crc32_table
 crc32_table:
-    .set i, 0
+    .set .Li, 0
     .rept 256
-        .set c, i
+        .set .Lc, .Li
         .rept 8
-            .if (c & 1)
-                .set c, (0xEDB88320 ^ (c >> 1))
+            .if (.Lc & 1)
+                .set .Lc, (0xEDB88320 ^ (.Lc >> 1))
             .else
-                .set c, (c >> 1)
+                .set .Lc, (.Lc >> 1)
             .endif
         .endr
-        .word c
-        .set i, i + 1
+        .word .Lc
+        .set .Li, .Li + 1
     .endr
 
     .text

@@ -1,16 +1,38 @@
+# Сборка и прогон AArch64-ядра мини-гита.
+# Модули: crc32, adler32, sha1, sha256, b64. Всё — GNU as/ld для aarch64,
+# запуск под qemu-aarch64 (user-mode), без libc.
+
 TC      := $(CURDIR)/build/toolchain/root/usr/bin
 LIBDIR  := $(CURDIR)/build/toolchain/root/usr/lib/x86_64-linux-gnu:$(CURDIR)/build/toolchain/root/usr/lib
 AS      := $(TC)/aarch64-linux-gnu-as
 LD      := $(TC)/aarch64-linux-gnu-ld
+OBJCOPY := $(TC)/aarch64-linux-gnu-objcopy
+NM      := $(TC)/aarch64-linux-gnu-nm
 QEMU    := $(TC)/qemu-aarch64
+NASM    ?= nasm
+X86LD   ?= ld
 PYTHON  ?= python3
 BUILD   := build
 
+# Основной проект (x86-64 ядро) — только читаем: сверка таблиц и дифференциальный
+# прогон на одних и тех же входах. Переопределяется: make X86DIR=/путь
+X86DIR  ?= $(CURDIR)/..
+
 export LD_LIBRARY_PATH := $(LIBDIR)
 
-.PHONY: all test vectors bootstrap clean
+MODULES     := crc32 adler32 sha1 sha256 b64
+VECINC      := $(addprefix $(BUILD)/vectors_,$(MODULES:=.inc))
+HARNESS     := $(addprefix $(BUILD)/harness_,$(MODULES))
+MODULE_OBJS := $(addprefix $(BUILD)/,$(MODULES:=.o))
+HARNESS_OBJS:= $(addsuffix .o,$(HARNESS))
 
-all: test
+# Объекты модулей и .inc нужны целям check-tables/diff-x86: без .SECONDARY make
+# сносит их как «промежуточные» файлы шаблонных правил в конце прогона.
+.SECONDARY: $(MODULE_OBJS) $(HARNESS_OBJS) $(VECINC) $(BUILD)/a64diff $(BUILD)/a64diff.o
+
+.PHONY: all test vectors check-tables diff-x86 bootstrap clean
+
+all: test check-tables diff-x86
 
 bootstrap:
 	scripts/bootstrap.sh
@@ -18,21 +40,77 @@ bootstrap:
 $(BUILD):
 	mkdir -p $(BUILD)
 
-vectors: | $(BUILD)
-	$(PYTHON) tools/vectors.py --out $(BUILD)/vectors.inc
+vectors: $(VECINC)
 
-$(BUILD)/crc32.o: src/crc32.S | $(BUILD)
+$(BUILD)/vectors.inc: tools/vectors.py | $(BUILD)
+	$(PYTHON) $< --out $@
+
+$(BUILD)/vectors_%.inc: tools/vectors_%.py | $(BUILD)
+	$(PYTHON) $< --out $@
+
+$(BUILD)/%.o: src/%.S | $(BUILD)
 	$(AS) -o $@ $<
 
-$(BUILD)/harness_crc32.o: tests/harness_crc32.S $(BUILD)/vectors.inc | $(BUILD)
+$(BUILD)/harness_%.o: tests/harness_%.S $(BUILD)/vectors_%.inc tests/harness_util.inc | $(BUILD)
 	$(AS) -o $@ $<
 
-$(BUILD)/harness_crc32: $(BUILD)/harness_crc32.o $(BUILD)/crc32.o
+$(BUILD)/harness_crc32.o: tests/harness_crc32.S $(BUILD)/vectors.inc tests/harness_util.inc | $(BUILD)
+	$(AS) -o $@ $<
+
+$(BUILD)/harness_%: $(BUILD)/harness_%.o $(BUILD)/%.o
 	$(LD) -o $@ $^ -e _start
 
-test: vectors $(BUILD)/harness_crc32
-	$(QEMU) $(BUILD)/harness_crc32; \
-	rc=$$?; if [ $$rc -eq 0 ]; then echo "crc32: PASS"; else echo "crc32: FAIL, провалов $$rc"; exit 1; fi
+# Все харнессы подряд: каждый печатает «<модуль>: PASS, случаев: N» и должен
+# завершиться кодом 0 (код возврата = число провалов).
+test: $(HARNESS)
+	@set -e; \
+	for m in $(MODULES); do \
+	  $(QEMU) $(BUILD)/harness_$$m || { echo "$$m: FAIL (код возврата $$?)"; exit 1; }; \
+	done; \
+	echo "make test: PASS — $(words $(MODULES)) модуля ($(MODULES))"
 
+# Дифференциальная сверка таблиц и констант с x86-64 ядром основного проекта
+# (только если он рядом лежит; иначе шаг честно пропускается).
+check-tables: $(addprefix $(BUILD)/,crc32.o sha256.o b64.o)
+	@if [ -f "$(X86DIR)/src/sha256.asm" ] && [ -f "$(X86DIR)/src/b64.asm" ]; then \
+	  $(PYTHON) tools/check_tables.py --objdir $(BUILD) --x86dir $(X86DIR) \
+	      --objcopy $(OBJCOPY); \
+	else \
+	  echo "check-tables: SKIP — нет x86-64 ядра в $(X86DIR)"; \
+	fi
+
+# Дифференциальный прогон: оба ядра считают одинаковый набор случаев и печатают
+# сырой поток результатов, потоки сравниваются байт в байт.
+$(BUILD)/a64diff.o: tools/a64diff.S tests/harness_util.inc | $(BUILD)
+	$(AS) -o $@ $<
+
+$(BUILD)/a64diff: $(BUILD)/a64diff.o $(MODULE_OBJS)
+	$(LD) -o $@ $^ -e _start
+
+diff-x86: $(BUILD)/a64diff
+	@if [ ! -f "$(X86DIR)/src/sha1.asm" ]; then \
+	  echo "diff-x86: SKIP — нет x86-64 ядра в $(X86DIR)"; exit 0; \
+	fi; \
+	mkdir -p $(BUILD)/x86; \
+	for m in adler32 sha1 sha256 b64 crc32; do \
+	  $(NASM) -f elf64 -o $(BUILD)/x86/$$m.o $(X86DIR)/src/$$m.asm || exit 1; \
+	done; \
+	$(NASM) -f elf64 -o $(BUILD)/x86/x86diff.o tools/x86diff.asm || exit 1; \
+	$(X86LD) -o $(BUILD)/x86diff $(BUILD)/x86/x86diff.o \
+	  $(addprefix $(BUILD)/x86/,$(addsuffix .o,adler32 sha1 sha256 b64 crc32)) || exit 1; \
+	$(BUILD)/x86diff > $(BUILD)/diff_x86.bin || { echo "diff-x86: FAIL — драйвер x86-64 упал"; exit 1; }; \
+	$(QEMU) $(BUILD)/a64diff > $(BUILD)/diff_a64.bin || { echo "diff-x86: FAIL — драйвер AArch64 упал"; exit 1; }; \
+	echo "diff-x86: поток $$(wc -c < $(BUILD)/diff_x86.bin) байт"; \
+	if cmp -s $(BUILD)/diff_x86.bin $(BUILD)/diff_a64.bin; then \
+	  echo "diff-x86: PASS — x86-64 и AArch64 дают одинаковые байты"; \
+	else \
+	  echo "diff-x86: FAIL — потоки разошлись"; \
+	  cmp -l $(BUILD)/diff_x86.bin $(BUILD)/diff_a64.bin | head -5; exit 1; \
+	fi
+
+# clean не трогает build/toolchain (иначе снесёт скачанный кросс-инструментарий
+# и его .deb-ы: их повторное получение требует сети).
 clean:
-	rm -rf $(BUILD)
+	rm -f $(BUILD)/*.o $(BUILD)/vectors.inc $(BUILD)/vectors_*.inc $(HARNESS) \
+	      $(BUILD)/*.bin $(BUILD)/dbg_* $(BUILD)/x86diff $(BUILD)/a64diff $(BUILD)/*.log
+	rm -rf $(BUILD)/x86 $(BUILD)/*.rodata
