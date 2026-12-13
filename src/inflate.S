@@ -98,7 +98,10 @@ inf_idx:        .space 17 * 4
 inf_cl_counts:  .space 16 * 4
 inf_cl_sym:     .space 19 * 4
 inf_cl_lens:    .space 19
+    .align 4
+inf_cl_fast:    .space 128 * 4      // 7-битная таблица кодов длин
 inf_fast_ok:    .word 0             // 1 — быстрые таблицы построены
+inf_fixed_ok:   .word 0             // 1 — таблицы фиксированного блока уже собраны
 inf_ncl:        .word 0
 fx_len:         .word 0
 
@@ -500,102 +503,133 @@ inf_fast_decode_end:
 
 // --- таблицы фиксированного блока ---------------------------------------
 // Длины литералов 0..287 по RFC 1951: 0..143 — 8, 144..255 — 9, 256..279 — 7,
-// 280..287 — 8. Расстояния — тридцать пятибитных кодов.
+// 280..287 — 8. Расстояния — тридцать пятибитных кодов (символ i, длина 5).
+// Таблицы ПОСТОЯННЫЕ, поэтому собираются прямо, без счётных циклов по 288
+// записям: массив длин заливается шаблонами, счётчики длин и индексы начала
+// известны заранее, а символы канонического порядка — четыре возрастающих
+// ряда. Байт в байт это те же массивы, что собирал прежний вариант через
+// счётчики (сверено dump-тестом build/opt2/dump_fixed).
     .global inf_fixed_tables
     .global inf_fixed_tables_end
 inf_fixed_tables:
+    adrp    x9, inf_fixed_ok
+    add     x9, x9, :lo12:inf_fixed_ok
+    ldr     w10, [x9]
+    cbnz    w10, .Lft_ready           // уже собраны этим же содержимым
     adrp    x0, inf_lens
     add     x0, x0, :lo12:inf_lens
-    mov     w1, #0
-.Lft_lens:
-    cmp     w1, #144
-    b.lo    .Lft_l8
-    cmp     w1, #256
-    b.lo    .Lft_l9
-    cmp     w1, #280
-    b.lo    .Lft_l7
-    mov     w2, #8                   // 280..287
-    b       .Lft_store
+    movi    v0.16b, #8
+    movi    v1.16b, #9
+    movi    v2.16b, #7
+    mov     x1, #9                   // 0..143: 9*16 = 144 байта длины 8
 .Lft_l8:
-    mov     w2, #8
-    b       .Lft_store
+    str     q0, [x0], #16
+    subs    x1, x1, #1
+    b.ne    .Lft_l8
+    mov     x1, #7                   // 144..255: 7*16 = 112 байт длины 9
 .Lft_l9:
-    mov     w2, #9
-    b       .Lft_store
-.Lft_l7:
-    mov     w2, #7
-.Lft_store:
-    strb    w2, [x0, w1, uxtw]
-    add     w1, w1, #1
-    cmp     w1, #288
-    b.lo    .Lft_lens
-    // счётчики длин
+    str     q1, [x0], #16
+    subs    x1, x1, #1
+    b.ne    .Lft_l9
+    str     q2, [x0]                 // 256..271 — длина 7
+    str     d2, [x0, #16]            // 272..279 — длина 7
+    str     d0, [x0, #24]            // 280..287 — длина 8
+    // счётчики длин литералов: 0..6 — ноль, 7 — 24, 8 — 152, 9 — 112
     adrp    x3, inf_lit_counts
     add     x3, x3, :lo12:inf_lit_counts
-    mov     x4, #4
-.Lft_zero_lit:
-    stp     xzr, xzr, [x3], #16
-    subs    x4, x4, #1
-    b.ne    .Lft_zero_lit
-    adrp    x3, inf_lit_counts
-    add     x3, x3, :lo12:inf_lit_counts
-    mov     w1, #0
-.Lft_count:
-    ldrb    w2, [x0, w1, uxtw]
-    ldr     w4, [x3, w2, uxtw #2]
-    add     w4, w4, #1
-    str     w4, [x3, w2, uxtw #2]
-    add     w1, w1, #1
-    cmp     w1, #288
-    b.lo    .Lft_count
-    // индексы начала символов каждой длины
+    stp     xzr, xzr, [x3]
+    stp     xzr, xzr, [x3, #16]
+    stp     xzr, xzr, [x3, #32]
+    stp     xzr, xzr, [x3, #48]
+    mov     w4, #24
+    str     w4, [x3, #28]            // counts[7]
+    mov     w4, #152
+    str     w4, [x3, #32]            // counts[8]
+    mov     w4, #112
+    str     w4, [x3, #36]            // counts[9]
+    // индексы (после раскладки — конец группы длины; inf_idx[0] прежний код не трогал)
     adrp    x5, inf_idx
     add     x5, x5, :lo12:inf_idx
-    mov     w1, #1
-    mov     w2, #0
-.Lft_index:
-    str     w2, [x5, w1, uxtw #2]
-    ldr     w4, [x3, w1, uxtw #2]
-    add     w2, w2, w4
-    add     w1, w1, #1
-    cmp     w1, #16
-    b.ls    .Lft_index
-    // раскладка символов в каноническом порядке
+    stp     wzr, wzr, [x5, #4]       // idx[1], idx[2] = 0
+    stp     wzr, wzr, [x5, #12]      // idx[3], idx[4] = 0
+    stp     wzr, wzr, [x5, #20]      // idx[5], idx[6] = 0
+    mov     w4, #24
+    str     w4, [x5, #28]            // idx[7] = 24
+    mov     w4, #176
+    str     w4, [x5, #32]            // idx[8] = 176
+    mov     w4, #288
+    str     w4, [x5, #36]            // idx[9] = 288
+    stp     w4, w4, [x5, #40]        // idx[10], idx[11]
+    stp     w4, w4, [x5, #48]        // idx[12], idx[13]
+    stp     w4, w4, [x5, #56]        // idx[14], idx[15]
+    str     w4, [x5, #64]            // idx[16]
+    // символы в каноническом порядке: длина 7 — 256..279, длина 8 — 0..143 и
+    // 280..287, длина 9 — 144..255
     adrp    x6, inf_lit_sym
     add     x6, x6, :lo12:inf_lit_sym
+    mov     w1, #256
+    mov     w2, #257
+    mov     x7, #12                  // 24 записи парами
+.Lft_sA:
+    stp     w1, w2, [x6], #8
+    add     w1, w1, #2
+    add     w2, w2, #2
+    subs    x7, x7, #1
+    b.ne    .Lft_sA
     mov     w1, #0
-.Lft_place:
-    ldrb    w2, [x0, w1, uxtw]
-    ldr     w4, [x5, w2, uxtw #2]
-    str     w1, [x6, w4, uxtw #2]
-    add     w4, w4, #1
-    str     w4, [x5, w2, uxtw #2]
-    add     w1, w1, #1
-    cmp     w1, #288
-    b.lo    .Lft_place
-    // расстояния: тридцать кодов по пять бит
+    mov     w2, #1
+    mov     x7, #72                  // 144 записи парами
+.Lft_sB:
+    stp     w1, w2, [x6], #8
+    add     w1, w1, #2
+    add     w2, w2, #2
+    subs    x7, x7, #1
+    b.ne    .Lft_sB
+    mov     w1, #280
+    mov     w2, #281
+    mov     x7, #4                   // 8 записей парами
+.Lft_sC:
+    stp     w1, w2, [x6], #8
+    add     w1, w1, #2
+    add     w2, w2, #2
+    subs    x7, x7, #1
+    b.ne    .Lft_sC
+    mov     w1, #144
+    mov     w2, #145
+    mov     x7, #56                  // 112 записей парами
+.Lft_sD:
+    stp     w1, w2, [x6], #8
+    add     w1, w1, #2
+    add     w2, w2, #2
+    subs    x7, x7, #1
+    b.ne    .Lft_sD
+    // расстояния: счётчики (только длина 5 равна 30) и символы 0..29
     adrp    x3, inf_dist_counts
     add     x3, x3, :lo12:inf_dist_counts
-    mov     x4, #4
-.Lft_zero_dist:
-    stp     xzr, xzr, [x3], #16
-    subs    x4, x4, #1
-    b.ne    .Lft_zero_dist
-    adrp    x3, inf_dist_counts
-    add     x3, x3, :lo12:inf_dist_counts
+    stp     xzr, xzr, [x3]
+    stp     xzr, xzr, [x3, #16]
+    stp     xzr, xzr, [x3, #32]
+    stp     xzr, xzr, [x3, #48]
     mov     w4, #30
-    str     w4, [x3, #20]            // inf_dist_counts[5] = 30
+    str     w4, [x3, #20]            // dist_counts[5] = 30
     adrp    x6, inf_dist_sym
     add     x6, x6, :lo12:inf_dist_sym
     mov     w1, #0
-.Lft_dist:
-    str     w1, [x6, w1, uxtw #2]
-    add     w1, w1, #1
-    cmp     w1, #30
-    b.lo    .Lft_dist
+    mov     w2, #1
+    mov     x7, #15                  // 30 записей парами
+.Lft_dd:
+    stp     w1, w2, [x6], #8
+    add     w1, w1, #2
+    add     w2, w2, #2
+    subs    x7, x7, #1
+    b.ne    .Lft_dd
+    adrp    x9, inf_fixed_ok
+    add     x9, x9, :lo12:inf_fixed_ok
+    mov     w10, #1
+    str     w10, [x9]
+.Lft_ready:
     ret
 inf_fixed_tables_end:
-
 // inf_dyn_table: каноническая таблица из массива длин.
 // x0 = счётчики (16 dword), x1 = символы (dword), x2 = длины (байты),
 // w3 = число длин. Меняет x0-x17.
@@ -647,9 +681,16 @@ inf_dyn_table:
     .global inf_dynamic_tables
     .global inf_dynamic_tables_end
 inf_dynamic_tables:
-    stp     x29, x30, [sp, #-64]!
+    stp     x29, x30, [sp, #-128]!
     stp     x19, x20, [sp, #16]
     stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    // таблицы литералов и расстояний сейчас перезапишутся
+    adrp    x9, inf_fixed_ok
+    add     x9, x9, :lo12:inf_fixed_ok
+    str     wzr, [x9]
 
     mov     w0, #5
     bl      get_bits
@@ -724,31 +765,84 @@ inf_dynamic_tables:
     add     x2, x2, :lo12:inf_cl_lens
     mov     w3, #19
     bl      inf_dyn_table
+    bl      inf_cl_table             // 7-битная таблица кодов длин (для цикла длин)
 
-    // длины литералов и расстояний: HLIT + HDIST значений
+    // длины литералов и расстояний: HLIT + HDIST значений. Горячая часть —
+    // в регистрах: x23 = массив длин, x24 = таблица кодов длин, x25 = код
+    // ошибки, x26 = сколько бит в аккумуляторе, x27 = сам аккумулятор,
+    // x19 = HLIT, x20 = HDIST, w21 = HLIT+HDIST, w22 = сколько длин прочитано,
+    // [sp,#104] = адрес inf_in, [sp,#112] = адрес inf_in_end.
+    adrp    x23, inf_dyn_lens
+    add     x23, x23, :lo12:inf_dyn_lens
+    adrp    x24, inf_cl_fast
+    add     x24, x24, :lo12:inf_cl_fast
+    adrp    x25, inf_err
+    add     x25, x25, :lo12:inf_err
+    adrp    x26, inf_cnt
+    add     x26, x26, :lo12:inf_cnt
+    adrp    x27, inf_acc
+    add     x27, x27, :lo12:inf_acc
+    adrp    x9, inf_in
+    add     x9, x9, :lo12:inf_in
+    str     x9, [sp, #104]
+    adrp    x9, inf_in_end
+    add     x9, x9, :lo12:inf_in_end
+    str     x9, [sp, #112]
     add     w21, w19, w20
     mov     w22, #0
 .Lidt_len_loop:
     cmp     w22, w21
-    b.hs    .Lidt_lens_done
-    adrp    x9, inf_err
-    add     x9, x9, :lo12:inf_err
-    ldr     w10, [x9]
+    b.hs    .Lidt_lens_norm
+    ldr     w10, [x25]               // inf_err
     cbnz    w10, .Lidt_done
+    // Быстрый разбор: в аккумуляторе должно быть не меньше семи бит; если их
+    // меньше, в него добирается ровно один байт (только если вход не
+    // исчерпан). Предчтение НЕ меняет наблюдаемое поведение: перед любым
+    // точным путём (huff_decode/get_bits) вызывается inf_norm, и тот видит
+    // ровно то же (inf_in, inf_cnt), что и при чтении по одному байту.
+    ldr     x10, [x26]
+    cmp     x10, #7
+    b.hs    .Lidt_cl_lookup
+    ldr     x11, [sp, #104]
+    ldr     x12, [x11]               // указатель входа
+    ldr     x13, [sp, #112]
+    ldr     x13, [x13]               // конец входа
+    cmp     x12, x13
+    b.hs    .Lidt_cl_slow            // вход исчерпан — точный путь
+    ldrb    w14, [x12]
+    add     x12, x12, #1
+    str     x12, [x11]
+    lsl     x14, x14, x10
+    ldr     x15, [x27]
+    orr     x15, x15, x14
+    str     x15, [x27]
+    add     x10, x10, #8
+    str     x10, [x26]
+.Lidt_cl_lookup:
+    ldr     x15, [x27]               // аккумулятор
+    and     x12, x15, #0x7F
+    ldr     w13, [x24, x12, lsl #2]  // запись: символ | длина << 16
+    lsr     w14, w13, #16
+    cbz     w14, .Lidt_cl_slow       // кода короче восьми бит в таблице нет
+    lsr     x15, x15, x14            // израсходовать ровно длину кода
+    str     x15, [x27]
+    sub     x10, x10, x14
+    str     x10, [x26]
+    and     w0, w13, #0xFFFF
+    b       .Lidt_cl_have
+.Lidt_cl_slow:
+    bl      inf_norm                 // предчтённые целые байты — назад во вход
     adrp    x0, inf_cl_counts
     add     x0, x0, :lo12:inf_cl_counts
     adrp    x1, inf_cl_sym
     add     x1, x1, :lo12:inf_cl_sym
     bl      huff_decode
-    adrp    x9, inf_err
-    add     x9, x9, :lo12:inf_err
-    ldr     w10, [x9]
+    ldr     w10, [x25]
     cbnz    w10, .Lidt_done
+.Lidt_cl_have:
     cmp     w0, #15
     b.hi    .Lidt_repeat
-    adrp    x9, inf_dyn_lens
-    add     x9, x9, :lo12:inf_dyn_lens
-    strb    w0, [x9, w22, uxtw]
+    strb    w0, [x23, w22, uxtw]
     add     w22, w22, #1
     b       .Lidt_len_loop
 .Lidt_repeat:
@@ -756,62 +850,71 @@ inf_dynamic_tables:
     b.eq    .Lidt_rep16
     cmp     w0, #17
     b.eq    .Lidt_rep17
+    bl      inf_norm
     mov     w0, #7                   // 18: нули, 11..138 раз
     bl      get_bits
-    adrp    x9, inf_err
-    add     x9, x9, :lo12:inf_err
-    ldr     w10, [x9]
+    ldr     w10, [x25]
     cbnz    w10, .Lidt_done
     add     w10, w0, #11
     b       .Lidt_fill_zero
 .Lidt_rep17:
+    bl      inf_norm
     mov     w0, #3                   // 17: нули, 3..10 раз
     bl      get_bits
-    adrp    x9, inf_err
-    add     x9, x9, :lo12:inf_err
-    ldr     w10, [x9]
+    ldr     w10, [x25]
     cbnz    w10, .Lidt_done
     add     w10, w0, #3
 .Lidt_fill_zero:
     mov     w11, w22
     add     w11, w11, w10
     cmp     w11, w21
-    b.hi    .Lidt_hdr
-.Lidt_zero_loop:
-    cbz     w10, .Lidt_len_loop
-    adrp    x9, inf_dyn_lens
-    add     x9, x9, :lo12:inf_dyn_lens
-    strb    wzr, [x9, w22, uxtw]
-    add     w22, w22, #1
-    sub     w10, w10, #1
-    b       .Lidt_zero_loop
+    b.hi    .Lidt_norm_hdr
+    add     x12, x23, x22            // приёмник нулей
+    add     w22, w22, w10
+    lsr     w13, w10, #3             // восьмёрками, хвост ступенями 4/2/1
+    cbz     w13, .Lidt_zero_tail
+.Lidt_zero8:
+    str     xzr, [x12], #8
+    subs    w13, w13, #1
+    b.ne    .Lidt_zero8
+.Lidt_zero_tail:
+    tbz     w10, #2, .Lidt_zero_t2
+    str     wzr, [x12], #4
+.Lidt_zero_t2:
+    tbz     w10, #1, .Lidt_zero_t1
+    strh    wzr, [x12], #2
+.Lidt_zero_t1:
+    tbz     w10, #0, .Lidt_len_loop
+    strb    wzr, [x12]
+    b       .Lidt_len_loop
 .Lidt_rep16:
-    cbz     w22, .Lidt_hdr
-    adrp    x9, inf_dyn_lens
-    add     x9, x9, :lo12:inf_dyn_lens
+    cbz     w22, .Lidt_norm_hdr
     sub     w10, w22, #1
-    ldrb    w10, [x9, w10, uxtw]     // предыдущая длина
-    str     x10, [sp, #48]
+    ldrb    w10, [x23, w10, uxtw]    // предыдущая длина
+    str     x10, [sp, #96]
+    bl      inf_norm
     mov     w0, #2
     bl      get_bits
-    ldr     x10, [sp, #48]
-    adrp    x9, inf_err
-    add     x9, x9, :lo12:inf_err
-    ldr     w11, [x9]
+    ldr     x10, [sp, #96]
+    ldr     w11, [x25]
     cbnz    w11, .Lidt_done
     add     w12, w0, #3              // повтор предыдущей длины 3..6 раз
     mov     w11, w22
     add     w11, w11, w12
     cmp     w11, w21
-    b.hi    .Lidt_hdr
+    b.hi    .Lidt_norm_hdr
+    add     x13, x23, x22
+    mov     w22, w11
 .Lidt_rep_loop:
-    cbz     w12, .Lidt_len_loop
-    adrp    x9, inf_dyn_lens
-    add     x9, x9, :lo12:inf_dyn_lens
-    strb    w10, [x9, w22, uxtw]
-    add     w22, w22, #1
-    sub     w12, w12, #1
-    b       .Lidt_rep_loop
+    strb    w10, [x13], #1
+    subs    w12, w12, #1
+    b.ne    .Lidt_rep_loop
+    b       .Lidt_len_loop
+.Lidt_norm_hdr:
+    bl      inf_norm
+    b       .Lidt_hdr
+.Lidt_lens_norm:
+    bl      inf_norm                 // дальше по коду — только побайтовое состояние
 .Lidt_lens_done:
     adrp    x0, inf_lit_counts
     add     x0, x0, :lo12:inf_lit_counts
@@ -837,11 +940,100 @@ inf_dynamic_tables:
     mov     w10, #8
     str     w10, [x9]
 .Lidt_done:
+    ldp     x27, x28, [sp, #80]
+    ldp     x25, x26, [sp, #64]
+    ldp     x23, x24, [sp, #48]
     ldp     x21, x22, [sp, #32]
     ldp     x19, x20, [sp, #16]
-    ldp     x29, x30, [sp], #64
+    ldp     x29, x30, [sp], #128
     ret
 inf_dynamic_tables_end:
+// inf_cl_table: 7-битная таблица разбора кодов длин (литералы и расстояния
+// в заголовке динамического блока кодируются алфавитом кодов длин, а длины
+// этих кодов — 3-битные поля, значит код не длиннее семи бит). Запись:
+// младшие 16 бит — символ, биты 16..23 — длина кода; пустая запись — ноль,
+// и тогда цикл длин уходит на прежний точный путь huff_decode. Поэтому при
+// переполнении Крафта таблица просто остаётся пустой: поведение то же.
+// Раскладка та же, что у inf_fast_build: запись s = rev7(код << (7 - длина)),
+// дальше блок с шагом 1 << длина. Меняет x9-x17.
+// inf_norm: привести битовый вход к состоянию побайтового чтения — вернуть
+// указатель входа на непрочитанные целые байты. Быстрый разбор длин может
+// предчитать байт вперёд; точный путь (huff_decode/get_bits) обязан видеть
+// ровно то же (inf_in, inf_cnt), что и при чтении побайтово, иначе сдвинется
+// момент исчерпания входа на обрезанных потоках (и разойдётся diff-x86).
+// Меняет x10-x14; адреса inf_cnt и inf_acc — в x26 и x27.
+inf_norm:
+    ldr     x10, [x26]               // сколько бит в аккумуляторе
+    lsr     x11, x10, #3             // из них целых байт
+    cbz     x11, .Lnm_ret
+    and     x10, x10, #7
+    str     x10, [x26]
+    mov     x12, #1
+    lsl     x12, x12, x10
+    sub     x12, x12, #1             // маска оставшихся бит
+    ldr     x13, [x27]
+    and     x13, x13, x12
+    str     x13, [x27]
+    adrp    x14, inf_in
+    add     x14, x14, :lo12:inf_in
+    ldr     x12, [x14]
+    sub     x12, x12, x11
+    str     x12, [x14]
+.Lnm_ret:
+    ret
+
+inf_cl_table:
+    adrp    x9, inf_cl_fast
+    add     x9, x9, :lo12:inf_cl_fast
+    movi    v0.4s, #0
+    mov     x10, #16
+.Lct_zero:
+    stp     q0, q0, [x9], #32        // 128 записей нулём
+    subs    x10, x10, #1
+    b.ne    .Lct_zero
+    adrp    x2, inf_cl_counts
+    add     x2, x2, :lo12:inf_cl_counts
+    adrp    x3, inf_cl_sym
+    add     x3, x3, :lo12:inf_cl_sym
+    adrp    x11, inf_cl_fast
+    add     x11, x11, :lo12:inf_cl_fast
+    mov     x4, #0                   // канонический код
+    mov     x5, #0                   // индекс в массиве символов
+    mov     w6, #1                   // длина кода
+.Lct_len:
+    ldr     w7, [x2, w6, uxtw #2]    // сколько кодов этой длины
+    mov     w8, #1
+    lsl     w8, w8, w6               // предел Крафта
+    add     x12, x4, x7
+    cmp     x12, x8
+    b.hi    .Lct_ret                 // переполнение: таблица остаётся пустой
+    cbz     w7, .Lct_next
+.Lct_sym:
+    ldr     w13, [x3, w5, uxtw #2]   // символ
+    mov     w14, #7
+    sub     w14, w14, w6
+    lsl     w15, w4, w14             // код << (7 - длина)
+    rbit    w15, w15
+    lsr     w15, w15, #25            // rev7
+    lsl     w16, w6, #16
+    orr     w16, w13, w16
+.Lct_fill:
+    str     w16, [x11, w15, uxtw #2]
+    add     w15, w15, w8             // шаг 1 << длина
+    cmp     w15, #128
+    b.lo    .Lct_fill
+    add     x4, x4, #1
+    add     x5, x5, #1
+    sub     w7, w7, #1
+    cbnz    w7, .Lct_sym
+.Lct_next:
+    lsl     x4, x4, #1
+    add     w6, w6, #1
+    cmp     w6, #7
+    b.ls    .Lct_len
+.Lct_ret:
+    ret
+
 
 // --- блок «как есть» (BTYPE=00) ----------------------------------------
 // Выравнивание к границе байта, LEN, NLEN, LEN байт данных. После выравнивания

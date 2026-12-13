@@ -239,12 +239,33 @@ delta_flush_literals:
 delta_flush_literals_end:
 
 // --- match_len: сколько байт совпало, не больше предела ---
-// За предел не читается ни один байт (обязательство 3 контракта).
-// Меняет x0, w3, w4, w5.
+// За предел не читается ни один байт (обязательство 3 контракта):
+// восьмёрка читается только тогда, когда до предела остаётся не меньше
+// восьми байт, хвост — побайтово. Первый различающийся байт находится
+// по xor, rbit и clz. Меняет x0, x3-x8.
     .global delta_match_len
     .global delta_match_len_end
 delta_match_len:
     mov     x3, #0                   // сколько совпало
+.Lml_8:
+    sub     w4, w2, w3
+    cmp     w4, #8
+    b.lo    .Lml_tail
+    add     x5, x0, x3
+    add     x6, x1, x3
+    ldr     x7, [x5]
+    ldr     x8, [x6]
+    cmp     x7, x8
+    b.ne    .Lml_diff
+    add     x3, x3, #8
+    b       .Lml_8
+.Lml_diff:
+    eor     x7, x7, x8
+    rbit    x7, x7
+    clz     x7, x7                   // номер первого различающегося бита
+    lsr     x7, x7, #3               // он же номер байта
+    add     x3, x3, x7
+    b       .Lml_done
 .Lml_tail:
     cmp     w2, w3
     b.ls    .Lml_done
