@@ -81,5 +81,20 @@ packed-refs (`git pack-refs`), разбор настоящего пака (`git 
     make android-test             # + прогон на подключённом телефоне (adb)
     make batch7                   # всё перечисленное подряд
     make                          # test + check-tables + diff-x86
+    make bootstrap-sysroot        # + sysroot с НАСТОЯЩИМ arm64-git (без root)
+    make bench-aarch64            # бенчмарк: наш против arm64-git, один qemu
+    make bench-aarch64-phone      # те же операции на подключённом телефоне
 
 План порта и порядок модулей — `docs/PORTING.md`.
+
+## Бенчмарк на AArch64 против настоящего git
+
+`scripts/bootstrap-sysroot-arm64.sh` собирает sysroot из пакетов
+ports.ubuntu.com (`apt-get` с собственными `Dir::State`/`sourcelist`, без root):
+там git 2.53.0 для arm64 и его библиотеки. `scripts/bench-aarch64.sh` гоняет
+наш `build/minigit_a64` и этот git ОДНИМ qemu-aarch64 на одних фикстурах
+(упакованный клон, свободные объекты, крупный синтетический с дельтами и
+репозиторий, записанный нашим же мини-гитом), медианой из 5, и пишет
+`build/bench_aarch64.json` + таблицу. Отчёт с числами, оговорками и колонкой
+абсолютных времён с телефона — `build/bench-aarch64-report.md`.
+qemu замедляет обе стороны, поэтому сравнимы отношения, а не миллисекунды.

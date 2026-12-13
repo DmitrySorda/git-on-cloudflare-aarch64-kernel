@@ -58,7 +58,8 @@ X86MODULES  := adler32 sha1 sha256 b64 crc32 ofsdelta delta deltaapply huff \
             $(BUILD)/a64diff $(BUILD)/a64diff.o
 
 .PHONY: all test vectors check-tables diff-x86 bootstrap clean \
-        driver test-capi check-frames integration android android-test batch7
+        driver test-capi check-frames integration android android-test batch7 \
+        bootstrap-sysroot bench-aarch64 bench-aarch64-phone
 
 all: test check-tables diff-x86
 
@@ -230,6 +231,22 @@ $(DRIVER): $(MINIGITDIR)/minigit.c $(MINIGITDIR)/kernel.h $(MODULE_OBJS) $(CAPI)
 
 driver: $(DRIVER)
 	@echo "driver: $(DRIVER) — $$(wc -c < $(DRIVER)) байт, AArch64"
+
+# Бенчмарк на AArch64 против НАСТОЯЩЕГО git той же архитектуры: sysroot из
+# ports.ubuntu.com (без root) + оба бинаря под одним qemu-aarch64 на одних
+# фикстурах. Цифры — build/bench-aarch64-report.md, JSON —
+# build/bench_aarch64.json. Абсолютные мс qemu не переносимы, отношения — да.
+bootstrap-sysroot:
+	scripts/bootstrap-sysroot-arm64.sh
+
+bench-aarch64: $(DRIVER)
+	scripts/bench-aarch64.sh
+
+# Те же операции, но на подключённом телефоне (adb): только наш бинарь —
+# git на телефоне нет. Нужен build/minigit_android (make android) и
+# фикстуры из bench-aarch64.
+bench-aarch64-phone:
+	scripts/bench-aarch64-phone.sh
 
 # Баланс кадра стека: SP обязан вернуться к исходному значению на каждом ret.
 # Харнессы такую ошибку не видят (значения сходятся, портится стек вызывающего),
