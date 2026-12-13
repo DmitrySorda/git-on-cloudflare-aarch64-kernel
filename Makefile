@@ -21,7 +21,8 @@ X86DIR  ?= $(CURDIR)/..
 
 export LD_LIBRARY_PATH := $(LIBDIR)
 
-MODULES     := crc32 adler32 sha1 sha256 b64 ofsdelta delta huff deflate inflate
+MODULES     := crc32 adler32 sha1 sha256 b64 ofsdelta delta huff deflate inflate \
+               pack objmodel refs idxhash
 # У crc32 свой набор векторов (build/vectors.inc, tools/vectors.py), у
 # остальных — build/vectors_<модуль>.inc из tools/vectors_<модуль>.py.
 VECSRC      := $(filter-out crc32,$(MODULES))
@@ -29,13 +30,15 @@ VECINC      := $(BUILD)/vectors.inc $(addprefix $(BUILD)/vectors_,$(VECSRC:=.inc
 # nasm-варианты тех же данных для драйвера x86-64 (пишутся теми же генераторами)
 VENASM      := $(BUILD)/vectors_ofsdelta_nasm.inc $(BUILD)/vectors_delta_nasm.inc \
                $(BUILD)/vectors_huff_nasm.inc $(BUILD)/vectors_deflate_nasm.inc \
-               $(BUILD)/vectors_inflate_nasm.inc
+               $(BUILD)/vectors_inflate_nasm.inc $(BUILD)/vectors_pack_nasm.inc \
+               $(BUILD)/vectors_objmodel_nasm.inc $(BUILD)/vectors_refs_nasm.inc \
+               $(BUILD)/vectors_idxhash_nasm.inc
 HARNESS     := $(addprefix $(BUILD)/harness_,$(MODULES))
 MODULE_OBJS := $(addprefix $(BUILD)/,$(MODULES:=.o))
 HARNESS_OBJS:= $(addsuffix .o,$(HARNESS))
 # x86-64 объекты ядра для дифференциала и сверки таблиц
 X86MODULES  := adler32 sha1 sha256 b64 crc32 ofsdelta delta deltaapply huff \
-               deflate inflate
+               deflate inflate pack objmodel refs idxhash
 
 # Объекты модулей и .inc нужны целям check-tables/diff-x86: без .SECONDARY make
 # сносит их как «промежуточные» файлы шаблонных правил в конце прогона.
@@ -85,6 +88,21 @@ $(BUILD)/harness_inflate: $(BUILD)/harness_inflate.o $(BUILD)/inflate.o \
                           $(BUILD)/deflate.o $(BUILD)/huff.o $(BUILD)/adler32.o
 	$(LD) -o $@ $^ -e _start
 
+# Запись пака сжимает тело нашим deflate и считает SHA-1 трейлера; слой ссылок
+# зовёт sha_hex_to_bin из objmodel, а слой хеш-таблицы — разбор строки индекса
+# из refs.
+$(BUILD)/harness_pack: $(BUILD)/harness_pack.o $(BUILD)/pack.o $(BUILD)/deflate.o \
+                       $(BUILD)/huff.o $(BUILD)/adler32.o $(BUILD)/ofsdelta.o \
+                       $(BUILD)/sha1.o
+	$(LD) -o $@ $^ -e _start
+
+$(BUILD)/harness_refs: $(BUILD)/harness_refs.o $(BUILD)/refs.o $(BUILD)/objmodel.o
+	$(LD) -o $@ $^ -e _start
+
+$(BUILD)/harness_idxhash: $(BUILD)/harness_idxhash.o $(BUILD)/idxhash.o \
+                          $(BUILD)/refs.o $(BUILD)/objmodel.o
+	$(LD) -o $@ $^ -e _start
+
 # Все харнессы подряд: каждый печатает «<модуль>: PASS, случаев: N» и должен
 # завершиться кодом 0 (код возврата = число провалов).
 test: $(HARNESS)
@@ -98,12 +116,15 @@ test: $(HARNESS)
 # (только если он рядом лежит; иначе шаг честно пропускается).
 # Пути Хаффмана и дельты сравниваются и по тексту NASM-исходника, и побайтово
 # с .rodata собранного x86-64 объекта — поэтому здесь собирается build/x86/huff.o.
-check-tables: $(addprefix $(BUILD)/,crc32.o sha256.o b64.o huff.o delta.o deflate.o inflate.o)
+check-tables: $(addprefix $(BUILD)/,crc32.o sha256.o b64.o huff.o delta.o deflate.o inflate.o pack.o objmodel.o refs.o)
 	@if [ -f "$(X86DIR)/src/sha256.asm" ] && [ -f "$(X86DIR)/src/b64.asm" ]; then \
 	  mkdir -p $(BUILD)/x86; \
 	  $(NASM) -f elf64 -o $(BUILD)/x86/huff.o $(X86DIR)/src/huff.asm || exit 1; \
 	  $(NASM) -f elf64 -o $(BUILD)/x86/deflate.o $(X86DIR)/src/deflate.asm || exit 1; \
 	  $(NASM) -f elf64 -o $(BUILD)/x86/inflate.o $(X86DIR)/src/inflate.asm || exit 1; \
+	  $(NASM) -f elf64 -o $(BUILD)/x86/pack.o $(X86DIR)/src/pack.asm || exit 1; \
+	  $(NASM) -f elf64 -o $(BUILD)/x86/objmodel.o $(X86DIR)/src/objmodel.asm || exit 1; \
+	  $(NASM) -f elf64 -o $(BUILD)/x86/refs.o $(X86DIR)/src/refs.asm || exit 1; \
 	  $(PYTHON) tools/check_tables.py --objdir $(BUILD) --x86dir $(X86DIR) \
 	      --objcopy $(OBJCOPY) --x86objdir $(BUILD)/x86; \
 	else \

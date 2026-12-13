@@ -695,6 +695,685 @@ _start:
     b       .Ld_inf
 .Ld_inf_done:
 
+
+    // ===== партия 5: pack, objmodel, refs, idxhash =====
+    // Раскладка совпадает с tools/x86diff.asm: на каждый случай 8 байт кода
+    // возврата и следом ровно столько байт, сколько функция записала в буфер.
+    // Указатели в поток не попадают: только смещения от начала данных.
+
+    adrp    x24, buf_tmp
+    add     x24, x24, :lo12:buf_tmp
+
+    // --- pack_header: 8 байт кода и 12 байт заголовка ---
+    adrp    x20, pack_hdr_tab
+    add     x20, x20, :lo12:pack_hdr_tab
+    adrp    x21, pack_hdr_count
+    add     x21, x21, :lo12:pack_hdr_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_pkh:
+    cmp     x22, x21
+    b.hs    .Ld_pkh_done
+    mov     x9, #24
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    ldr     w0, [x23, #0]
+    mov     x1, x24
+    bl      pack_header
+    str     x0, [x19], #8
+    mov     x0, x24
+    mov     x1, #12
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_pkh
+.Ld_pkh_done:
+
+    // --- pack_obj_header: 8 байт кода и ровно столько байт заголовка ---
+    adrp    x20, pack_oh_tab
+    add     x20, x20, :lo12:pack_oh_tab
+    adrp    x21, pack_oh_count
+    add     x21, x21, :lo12:pack_oh_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_poh:
+    cmp     x22, x21
+    b.hs    .Ld_poh_done
+    lsl     x23, x22, #5
+    add     x23, x20, x23
+    ldr     w0, [x23, #0]
+    ldr     w1, [x23, #8]
+    mov     x2, x24
+    bl      pack_obj_header
+    str     x0, [x19], #8
+    mov     x25, x0
+    mov     x0, x24
+    mov     x1, x25
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_poh
+.Ld_poh_done:
+
+    // --- pack_entry: 8 байт кода и байты записи ---
+    adrp    x20, pack_entry_tab
+    add     x20, x20, :lo12:pack_entry_tab
+    adrp    x21, pack_entry_count
+    add     x21, x21, :lo12:pack_entry_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_pke:
+    cmp     x22, x21
+    b.hs    .Ld_pke_done
+    mov     x9, #48
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    ldr     w0, [x23, #0]
+    ldr     w1, [x23, #8]
+    ldr     x2, [x23, #16]
+    mov     x3, x24
+    bl      pack_entry
+    str     x0, [x19], #8
+    mov     x25, x0
+    mov     x0, x24
+    mov     x1, x25
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_pke
+.Ld_pke_done:
+
+    // --- pack_entry_delta: 8 байт кода и байты записи ---
+    adrp    x20, pack_delta_tab
+    add     x20, x20, :lo12:pack_delta_tab
+    adrp    x21, pack_delta_count
+    add     x21, x21, :lo12:pack_delta_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_pkd:
+    cmp     x22, x21
+    b.hs    .Ld_pkd_done
+    mov     x9, #48
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    ldr     w0, [x23, #0]
+    ldr     w1, [x23, #8]
+    ldr     x2, [x23, #16]
+    mov     x3, x24
+    bl      pack_entry_delta
+    str     x0, [x19], #8
+    mov     x25, x0
+    mov     x0, x24
+    mov     x1, x25
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_pkd
+.Ld_pkd_done:
+
+    // --- pack_trailer: 8 байт кода и 20 байт SHA-1 ---
+    adrp    x20, pack_trailer_tab
+    add     x20, x20, :lo12:pack_trailer_tab
+    adrp    x21, pack_trailer_count
+    add     x21, x21, :lo12:pack_trailer_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_pkt:
+    cmp     x22, x21
+    b.hs    .Ld_pkt_done
+    lsl     x23, x22, #5
+    add     x23, x20, x23
+    ldr     x0, [x23, #0]
+    ldr     x1, [x23, #8]
+    mov     x2, x24
+    bl      pack_trailer
+    str     x0, [x19], #8
+    mov     x0, x24
+    mov     x1, #20
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_pkt
+.Ld_pkt_done:
+
+    // --- obj_parse_header: 8 байт типа и 8 байт смещения тела ---
+    adrp    x20, om_parse_tab
+    add     x20, x20, :lo12:om_parse_tab
+    adrp    x21, om_parse_count
+    add     x21, x21, :lo12:om_parse_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_oph:
+    cmp     x22, x21
+    b.hs    .Ld_oph_done
+    lsl     x23, x22, #5
+    add     x23, x20, x23
+    ldr     x0, [x23, #0]
+    ldr     x1, [x23, #8]
+    bl      obj_parse_header
+    str     x0, [x19], #8
+    str     x1, [x19], #8
+    add     x22, x22, #1
+    b       .Ld_oph
+.Ld_oph_done:
+
+    // --- obj_header_encode: 8 байт кода и байты заголовка ---
+    adrp    x20, om_encode_tab
+    add     x20, x20, :lo12:om_encode_tab
+    adrp    x21, om_encode_count
+    add     x21, x21, :lo12:om_encode_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_ohe:
+    cmp     x22, x21
+    b.hs    .Ld_ohe_done
+    lsl     x23, x22, #5
+    add     x23, x20, x23
+    ldr     w0, [x23, #0]
+    ldr     w1, [x23, #8]
+    mov     x2, x24
+    bl      obj_header_encode
+    str     x0, [x19], #8
+    mov     x25, x0
+    mov     x0, x24
+    mov     x1, x25
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_ohe
+.Ld_ohe_done:
+
+    // --- sha_hex_to_bin: 8 байт кода и 20 байт буфера ---
+    adrp    x20, om_h2b_tab
+    add     x20, x20, :lo12:om_h2b_tab
+    adrp    x21, om_h2b_count
+    add     x21, x21, :lo12:om_h2b_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_h2b:
+    cmp     x22, x21
+    b.hs    .Ld_h2b_done
+    mov     x9, #24
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    mov     x9, #20
+    mov     x26, #0
+.Ld_h2b_zero:
+    cmp     x26, x9
+    b.hs    .Ld_h2b_zero_done
+    strb    wzr, [x24, x26]
+    add     x26, x26, #1
+    b       .Ld_h2b_zero
+.Ld_h2b_zero_done:
+    ldr     x0, [x23, #0]
+    mov     x1, x24
+    bl      sha_hex_to_bin
+    str     x0, [x19], #8
+    mov     x0, x24
+    mov     x1, #20
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_h2b
+.Ld_h2b_done:
+
+    // --- sha_bin_to_hex: 8 байт кода и 40 байт буфера ---
+    adrp    x20, om_b2h_tab
+    add     x20, x20, :lo12:om_b2h_tab
+    adrp    x21, om_b2h_count
+    add     x21, x21, :lo12:om_b2h_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_b2h:
+    cmp     x22, x21
+    b.hs    .Ld_b2h_done
+    lsl     x23, x22, #4
+    add     x23, x20, x23
+    ldr     x0, [x23, #0]
+    mov     x1, x24
+    bl      sha_bin_to_hex
+    str     x0, [x19], #8
+    mov     x0, x24
+    mov     x1, #40
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_b2h
+.Ld_b2h_done:
+
+    // --- commit_next_sha: флаг, тип и 40 hex, затем курсор-ограничитель ---
+    adrp    x20, om_cns_tab
+    add     x20, x20, :lo12:om_cns_tab
+    adrp    x21, om_cns_count
+    add     x21, x21, :lo12:om_cns_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_cns_body:
+    cmp     x22, x21
+    b.hs    .Ld_cns_done
+    mov     x9, #40
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    mov     x27, #0                  // курсор
+.Ld_cns_field:
+    ldr     x0, [x23, #0]
+    ldr     x1, [x23, #8]
+    mov     x2, x27
+    bl      commit_next_sha
+    cbz     x0, .Ld_cns_end
+    mov     x27, x2
+    mov     x26, #1
+    str     x26, [x19], #8
+    mov     x26, x1
+    str     x26, [x19], #8
+    mov     x1, #40
+    bl      .Lcopy_out
+    b       .Ld_cns_field
+.Ld_cns_end:
+    str     xzr, [x19], #8
+    str     x2, [x19], #8
+    add     x22, x22, #1
+    b       .Ld_cns_body
+.Ld_cns_done:
+
+    // --- commit_tree_sha: 8 байт кода и 20 байт буфера ---
+    adrp    x20, om_cts_tab
+    add     x20, x20, :lo12:om_cts_tab
+    adrp    x21, om_cts_count
+    add     x21, x21, :lo12:om_cts_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_cts:
+    cmp     x22, x21
+    b.hs    .Ld_cts_done
+    lsl     x23, x22, #5
+    add     x23, x20, x23
+    mov     x9, #20
+    mov     x26, #0
+.Ld_cts_zero:
+    cmp     x26, x9
+    b.hs    .Ld_cts_zero_done
+    strb    wzr, [x24, x26]
+    add     x26, x26, #1
+    b       .Ld_cts_zero
+.Ld_cts_zero_done:
+    ldr     x0, [x23, #0]
+    ldr     x1, [x23, #8]
+    mov     x2, x24
+    bl      commit_tree_sha
+    str     x0, [x19], #8
+    mov     x0, x24
+    mov     x1, #20
+    bl      .Lcopy_out
+    add     x22, x22, #1
+    b       .Ld_cts
+.Ld_cts_done:
+
+    // --- ref_name_valid: 8 байт ответа ---
+    adrp    x20, rf_nv_tab
+    add     x20, x20, :lo12:rf_nv_tab
+    adrp    x21, rf_nv_count
+    add     x21, x21, :lo12:rf_nv_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_rnv:
+    cmp     x22, x21
+    b.hs    .Ld_rnv_done
+    mov     x9, #24
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    ldr     x0, [x23, #0]
+    ldr     x1, [x23, #8]
+    bl      ref_name_valid
+    str     x0, [x19], #8
+    add     x22, x22, #1
+    b       .Ld_rnv
+.Ld_rnv_done:
+
+    // --- ref_parse_loose: 8 байт кода, затем значение (20 байт или имя) ---
+    adrp    x20, rf_pl_tab
+    add     x20, x20, :lo12:rf_pl_tab
+    adrp    x21, rf_pl_count
+    add     x21, x21, :lo12:rf_pl_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_rpl:
+    cmp     x22, x21
+    b.hs    .Ld_rpl_done
+    mov     x9, #40
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    mov     x26, #0
+    mov     x9, #20
+.Ld_rpl_zero:
+    cmp     x26, x9
+    b.hs    .Ld_rpl_zero_done
+    strb    wzr, [x24, x26]
+    add     x26, x26, #1
+    b       .Ld_rpl_zero
+.Ld_rpl_zero_done:
+    ldr     x0, [x23, #0]
+    ldr     x1, [x23, #8]
+    mov     x2, x24
+    bl      ref_parse_loose
+    str     x0, [x19], #8
+    cmp     x0, #0
+    b.eq    .Ld_rpl_next
+    cmp     x0, #1
+    b.ne    .Ld_rpl_sym
+    mov     x0, x24
+    mov     x1, #20
+    bl      .Lcopy_out
+    b       .Ld_rpl_next
+.Ld_rpl_sym:
+    mov     x0, x1
+    mov     x1, x2
+    bl      .Lcopy_out
+.Ld_rpl_next:
+    add     x22, x22, #1
+    b       .Ld_rpl
+.Ld_rpl_done:
+
+    // --- ref_short_name: 8 байт флага, смещение и длина компонента ---
+    adrp    x20, rf_sn_tab
+    add     x20, x20, :lo12:rf_sn_tab
+    adrp    x21, rf_sn_count
+    add     x21, x21, :lo12:rf_sn_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_rsn:
+    cmp     x22, x21
+    b.hs    .Ld_rsn_done
+    mov     x9, #40
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    ldr     x0, [x23, #0]
+    ldr     x1, [x23, #8]
+    bl      ref_short_name
+    cbz     x0, .Ld_rsn_none
+    ldr     x9, [x23, #0]
+    sub     x0, x0, x9               // смещение компонента от начала имени
+    str     x0, [x19], #8
+    str     x1, [x19], #8
+    b       .Ld_rsn_next
+.Ld_rsn_none:
+    str     xzr, [x19], #8
+    str     xzr, [x19], #8
+.Ld_rsn_next:
+    add     x22, x22, #1
+    b       .Ld_rsn
+.Ld_rsn_done:
+
+    // --- refs_next_packed: флаг, смещение hex, смещение имени, длина ---
+    adrp    x20, rf_np_tab
+    add     x20, x20, :lo12:rf_np_tab
+    adrp    x21, rf_np_count
+    add     x21, x21, :lo12:rf_np_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_rnp_body:
+    cmp     x22, x21
+    b.hs    .Ld_rnp_done
+    lsl     x23, x22, #5
+    add     x23, x20, x23
+    ldr     x25, [x23, #0]           // содержимое
+    ldr     x26, [x23, #8]           // его длина
+    mov     x27, #0                  // курсор
+.Ld_rnp_rec:
+    mov     x0, x25
+    mov     x1, x26
+    mov     x2, x27
+    bl      refs_next_packed
+    cbz     x0, .Ld_rnp_end
+    mov     x27, x3
+    mov     x9, #1
+    str     x9, [x19], #8
+    sub     x9, x0, x25              // смещение 40 hex
+    str     x9, [x19], #8
+    sub     x9, x1, x25              // смещение имени
+    str     x9, [x19], #8
+    str     x2, [x19], #8
+    b       .Ld_rnp_rec
+.Ld_rnp_end:
+    str     xzr, [x19], #8
+    add     x22, x22, #1
+    b       .Ld_rnp_body
+.Ld_rnp_done:
+
+    // --- refs_find_packed: 8 байт кода, при находке три поля результата ---
+    adrp    x20, rf_find_tab
+    add     x20, x20, :lo12:rf_find_tab
+    adrp    x21, rf_find_count
+    add     x21, x21, :lo12:rf_find_count
+    ldr     x21, [x21]
+    adrp    x25, buf_req
+    add     x25, x25, :lo12:buf_req
+    adrp    x26, buf_res
+    add     x26, x26, :lo12:buf_res
+    mov     x22, #0
+.Ld_rfp:
+    cmp     x22, x21
+    b.hs    .Ld_rfp_done
+    lsl     x23, x22, #6
+    add     x23, x20, x23
+    ldr     x9, [x23, #0]
+    str     x9, [x25, #0]
+    ldr     x9, [x23, #8]
+    str     x9, [x25, #8]
+    ldr     x9, [x23, #16]
+    str     x9, [x25, #16]
+    ldr     x9, [x23, #24]
+    str     x9, [x25, #24]
+    str     x26, [x25, #32]
+    mov     x0, x25
+    bl      refs_find_packed
+    str     x0, [x19], #8
+    cmp     x0, #1
+    b.ne    .Ld_rfp_next
+    ldr     x9, [x23, #0]            // содержимое
+    ldr     x10, [x26, #0]
+    sub     x10, x10, x9
+    str     x10, [x19], #8           // смещение 40 hex
+    ldr     x10, [x26, #8]
+    sub     x10, x10, x9
+    str     x10, [x19], #8           // смещение имени
+    ldr     x10, [x26, #16]
+    str     x10, [x19], #8           // длина имени
+.Ld_rfp_next:
+    add     x22, x22, #1
+    b       .Ld_rfp
+.Ld_rfp_done:
+
+    // --- odb_idx_parse_line: флаг, тип, смещение, размер ---
+    adrp    x20, rf_idx_tab
+    add     x20, x20, :lo12:rf_idx_tab
+    adrp    x21, rf_idx_count
+    add     x21, x21, :lo12:rf_idx_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_ixl:
+    cmp     x22, x21
+    b.hs    .Ld_ixl_done
+    mov     x9, #48
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    ldr     x0, [x23, #0]
+    ldr     x1, [x23, #8]
+    add     x1, x0, x1
+    bl      odb_idx_parse_line
+    cbz     x0, .Ld_ixl_none
+    mov     x9, #1
+    str     x9, [x19], #8
+    str     x1, [x19], #8
+    str     x2, [x19], #8
+    str     x3, [x19], #8
+    b       .Ld_ixl_next
+.Ld_ixl_none:
+    str     xzr, [x19], #8
+.Ld_ixl_next:
+    add     x22, x22, #1
+    b       .Ld_ixl
+.Ld_ixl_done:
+
+    // --- idxhash_slot: 8 байт гнезда ---
+    adrp    x20, ix_slot_tab
+    add     x20, x20, :lo12:ix_slot_tab
+    adrp    x21, ix_slot_count
+    add     x21, x21, :lo12:ix_slot_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_ihs:
+    cmp     x22, x21
+    b.hs    .Ld_ihs_done
+    mov     x9, #24
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    ldr     x0, [x23, #0]
+    bl      idxhash_slot
+    str     x0, [x19], #8
+    add     x22, x22, #1
+    b       .Ld_ihs
+.Ld_ihs_done:
+
+    // --- idx_line_end: 8 байт смещения начала следующей строки ---
+    adrp    x20, ix_line_tab
+    add     x20, x20, :lo12:ix_line_tab
+    adrp    x21, ix_line_count
+    add     x21, x21, :lo12:ix_line_count
+    ldr     x21, [x21]
+    mov     x22, #0
+.Ld_ile:
+    cmp     x22, x21
+    b.hs    .Ld_ile_done
+    lsl     x23, x22, #5
+    add     x23, x20, x23
+    ldr     x25, [x23, #0]           // данные
+    ldr     x9, [x23, #8]
+    add     x1, x25, x9              // конец данных
+    ldr     x9, [x23, #16]
+    add     x0, x25, x9              // начало строки
+    bl      idx_line_end
+    sub     x0, x0, x25
+    str     x0, [x19], #8
+    add     x22, x22, #1
+    b       .Ld_ile
+.Ld_ile_done:
+
+    // --- сборка таблицы, поиск и чтение: фикстуры .idx ---
+    adrp    x20, ix_fix_tab
+    add     x20, x20, :lo12:ix_fix_tab
+    adrp    x21, ix_fix_count
+    add     x21, x21, :lo12:ix_fix_count
+    ldr     x21, [x21]
+    adrp    x25, buf_table
+    add     x25, x25, :lo12:buf_table
+    mov     x22, #0
+.Ld_ixf:
+    cmp     x22, x21
+    b.hs    .Ld_ixf_done
+    mov     x9, #88
+    mul     x23, x22, x9
+    add     x23, x20, x23
+    adrp    x27, buf_req
+    add     x27, x27, :lo12:buf_req
+    ldr     x9, [x23, #0]
+    str     x9, [x27, #0]
+    ldr     x9, [x23, #8]
+    str     x9, [x27, #8]
+    str     x25, [x27, #16]
+    ldr     x9, [x23, #32]
+    str     x9, [x27, #24]
+    mov     x0, x27
+    bl      odb_idx_hash_build
+    str     x0, [x19], #8
+    // таблица целиком: 2^n записей по 8 байт (смещения или -1)
+    mov     x9, #1
+    ldr     x10, [x23, #32]
+    lsl     x9, x9, x10
+    lsl     x9, x9, #3               // столько байт занимает таблица
+    mov     x0, x25
+    mov     x1, x9
+    bl      .Lcopy_out
+    ldr     x9, [x23, #40]           // ожидаемый код сборки
+    cmp     x9, #0
+    b.lt    .Ld_ixf_next
+
+    // поиск по таблице
+    ldr     x26, [x23, #56]          // число запросов поиска
+    ldr     x24, [x23, #48]          // их таблица
+    mov     x28, #0
+.Ld_ixf_find:
+    cmp     x28, x26
+    b.hs    .Ld_ixf_find_done
+    mov     x9, #48
+    mul     x9, x28, x9
+    add     x9, x24, x9
+    adrp    x27, buf_req
+    add     x27, x27, :lo12:buf_req
+    ldr     x10, [x23, #16]
+    str     x10, [x27, #0]
+    ldr     x10, [x23, #24]
+    str     x10, [x27, #8]
+    str     x25, [x27, #16]
+    ldr     x10, [x23, #32]
+    str     x10, [x27, #24]
+    ldr     x10, [x9, #0]
+    str     x10, [x27, #32]
+    mov     x0, x27
+    bl      odb_idx_hash_find
+    str     x0, [x19], #8
+    cmp     x0, #1
+    b.ne    .Ld_ixf_find_next
+    str     x1, [x19], #8
+    str     x2, [x19], #8
+    str     x3, [x19], #8
+.Ld_ixf_find_next:
+    add     x28, x28, #1
+    b       .Ld_ixf_find
+.Ld_ixf_find_done:
+
+    // чтение объекта через таблицу
+    ldr     x26, [x23, #72]          // число запросов чтения
+    ldr     x24, [x23, #64]          // их таблица
+    mov     x28, #0
+.Ld_ixf_get:
+    cmp     x28, x26
+    b.hs    .Ld_ixf_get_done
+    mov     x9, #48
+    mul     x9, x28, x9
+    add     x9, x24, x9
+    adrp    x27, buf_req
+    add     x27, x27, :lo12:buf_req
+    ldr     x10, [x23, #16]
+    str     x10, [x27, #0]
+    ldr     x10, [x23, #24]
+    str     x10, [x27, #8]
+    ldr     x10, [x9, #0]
+    str     x10, [x27, #16]
+    adrp    x10, dbg_cb_copy
+    add     x10, x10, :lo12:dbg_cb_copy
+    str     x10, [x27, #24]
+    ldr     x10, [x23, #80]
+    str     x10, [x27, #32]
+    adrp    x10, buf_dup
+    add     x10, x10, :lo12:buf_dup
+    str     x10, [x27, #40]
+    ldr     x10, [x9, #16]
+    str     x10, [x27, #48]
+    str     x25, [x27, #56]
+    ldr     x10, [x23, #32]
+    str     x10, [x27, #64]
+    mov     x0, x27
+    bl      odb_get_hashed
+    mov     x9, x0
+    str     x0, [x19], #8
+    cmp     x9, #0
+    b.le    .Ld_ixf_get_next
+    adrp    x0, buf_dup
+    add     x0, x0, :lo12:buf_dup
+    mov     x1, x9
+    bl      .Lcopy_out
+.Ld_ixf_get_next:
+    add     x28, x28, #1
+    b       .Ld_ixf_get
+.Ld_ixf_get_done:
+.Ld_ixf_next:
+    add     x22, x22, #1
+    b       .Ld_ixf
+.Ld_ixf_done:
+
     // записать поток результатов и выйти
     adrp    x1, buf_out
     add     x1, x1, :lo12:buf_out
@@ -704,6 +1383,23 @@ _start:
     svc     #0
     mov     x0, #0
     bl      hw_exit
+
+// dbg_cb_copy: callback чтения тела для odb_get_hashed.
+// x0 = контекст (тело), x1 = смещение, x2 = буфер, x3 = длина → x0 = сколько
+// скопировано. Тот же callback в tools/x86diff.asm.
+dbg_cb_copy:
+    mov     x9, #0
+.Lcbc_loop:
+    cmp     x9, x3
+    b.hs    .Lcbc_done
+    add     x10, x1, x9
+    ldrb    w11, [x0, x10]
+    strb    w11, [x2, x9]
+    add     x9, x9, #1
+    b       .Lcbc_loop
+.Lcbc_done:
+    mov     x0, x3
+    ret
 
 // .Lb64: разобрать base64 (x0 = вход, x1 = длина), результат — 8 байт в поток.
 .Lb64:
@@ -771,6 +1467,10 @@ big_tgt:    .space 4096
 lens_buf:   .space 512
 codes_buf:  .space 2048
 blcount_buf:.space 256
+buf_req:    .space 72              // запросы refs_find_packed / idxhash
+buf_res:    .space 24              // результат refs_find_packed
+buf_table:  .space 2048            // таблица гнёзд (до 2^8 записей по 8 байт)
+buf_dup:    .space 1024            // буфер тела для odb_get_hashed
 
     .section .note.GNU-stack,"",%progbits
 
@@ -779,3 +1479,7 @@ blcount_buf:.space 256
     .include "build/vectors_ofsdelta.inc"
     .include "build/vectors_delta.inc"
     .include "build/vectors_huff.inc"
+    .include "build/vectors_pack.inc"
+    .include "build/vectors_objmodel.inc"
+    .include "build/vectors_refs.inc"
+    .include "build/vectors_idxhash.inc"

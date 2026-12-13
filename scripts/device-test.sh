@@ -1,44 +1,36 @@
 #!/bin/bash
-# Прогон собранных харнессов на ПОДКЛЮЧЁННОМ Android-устройстве через adb.
-# Требует adb-сервер, который видит устройство (обычно запущен на хосте).
-#   ANDROID_HOME=~/Android/Sdk   ADB_SERVER=127.0.0.1:5037 ./scripts/device-test.sh
-# Если adb-сервер уже работает на хосте, клиент из песочницы ходит к нему по сети.
+# Прогон всех собранных харнессов на ПОДКЛЮЧЁННОМ Android-устройстве через adb.
+#   ADB=~/Android/Sdk/platform-tools/adb scripts/device-test.sh
+#   (или ANDROID_HOME=~/Android/Sdk scripts/device-test.sh)
+# Харнессы — статические ELF AArch64 без libc, запускаются на Android как есть.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 ADB=${ADB:-${ANDROID_HOME:-$HOME/Android/Sdk}/platform-tools/adb}
 [ -x "$ADB" ] || ADB=$(command -v adb || true)
 [ -n "$ADB" ] || { echo "device-test: adb не найден (задайте ADB=...)" >&2; exit 2; }
-TMP=/data/local/tmp/minigit-aarch64
-
-echo "adb: $ADB"
-"$ADB" devices -l 2>/dev/null | sed -n "2,4p"
-serial=$("$ADB" devices 2>/dev/null | awk "NR>1 && \$2==\"device\" {print \$1; exit}")
-[ -n "$serial" ] || { echo "device-test: нет устройства в состоянии device (adb devices)" >&2; exit 3; }
-echo "serial: $serial"
-
+T=/data/local/tmp/minigit-aarch64
+SERIAL=${SERIAL:-$("$ADB" devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1; exit}')}
+[ -n "$SERIAL" ] || { echo "device-test: нет устройства в состоянии device" >&2; "$ADB" devices -l; exit 3; }
+echo "adb:    $ADB"
+echo "serial: $SERIAL"
 echo "--- устройство ---"
-"$ADB" -s "$serial" shell getprop ro.product.model 2>/dev/null | tr -d "\r" | sed "s/^/  модель: /"
-"$ADB" -s "$serial" shell getprop ro.build.version.release 2>/dev/null | tr -d "\r" | sed "s/^/  android: /"
-"$ADB" -s "$serial" shell uname -m 2>/dev/null | tr -d "\r" | sed "s/^/  arch: /"
+for p in ro.product.model ro.build.version.release ro.product.cpu.abi; do
+  v=$(timeout 20 "$ADB" -s "$SERIAL" shell getprop "$p" 2>/dev/null | tr -d "\r"); echo "  $p: $v"; done
+v=$(timeout 20 "$ADB" -s "$SERIAL" shell uname -m 2>/dev/null | tr -d "\r"); echo "  uname -m: $v"
 
-"$ADB" -s "$serial" shell mkdir -p "$TMP" 2>/dev/null
-fails=0
-for h in "$ROOT"/build/harness_*; do
-  case "$h" in *.o) continue;; esac
-  name=$(basename "$h")
-  case "$h" in *.debug) continue;; esac
-  [ -f "$h" ] || continue
-  "$ADB" -s "$serial" push -q "$h" "$TMP/$name" >/dev/null 2>&1 || { echo "FAIL $name: push" >&2; fails=$((fails+1)); continue; }
-  "$ADB" -s "$serial" shell chmod 755 "$TMP/$name" 2>/dev/null
-  rc=$("$ADB" -s "$serial" shell "$TMP/$name" 2>/dev/null | tr -d "\r" | tail -1)
-  code=$("$ADB" -s "$serial" shell "echo \$?" 2>/dev/null | tr -d "\r")
-  echo "--- $name ---"
-  echo "  rc: $code"
-  case "$code" in
-    0) echo "  $name: PASS (устройство)";;
-    *) echo "  $name: FAIL rc=$code"; fails=$((fails+1));;
-  esac
+timeout 30 "$ADB" -s "$SERIAL" shell "mkdir -p $T" >/dev/null 2>&1
+fails=0; total=0
+for n in crc32 adler32 sha1 sha256 b64 ofsdelta delta huff deflate inflate; do
+  h=$ROOT/build/harness_$n
+  [ -f "$h" ] || { echo "== $n: нет $h (сначала make)"; fails=$((fails+1)); continue; }
+  timeout 60 "$ADB" -s "$SERIAL" push "$h" "$T/harness_$n" >/dev/null 2>&1 || { echo "== $n: push FAIL"; fails=$((fails+1)); continue; }
+  out=$(timeout 180 "$ADB" -s "$SERIAL" shell "chmod 755 $T/harness_$n && $T/harness_$n; echo RC=\$?" 2>&1 | tr -d "\r")
+  rc=$(printf "%s\n" "$out" | sed -n "s/^RC=//p" | tail -1)
+  msg=$(printf "%s\n" "$out" | grep -v "^RC=" | tail -1)
+  total=$((total+1))
+  echo "== $n: rc=$rc | $msg"
+  [ "$rc" = "0" ] || fails=$((fails+1));
 done
 echo
-if [ "$fails" -eq 0 ]; then echo "device-test: PASS"; else echo "device-test: FAIL ($fails)"; exit 1; fi
+if [ "$fails" -eq 0 ]; then echo "device-test: PASS — $total харнессов на устройстве"; else echo "device-test: FAIL ($fails из $total)"; exit 1; fi
