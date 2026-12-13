@@ -22,7 +22,7 @@ X86DIR  ?= $(CURDIR)/..
 export LD_LIBRARY_PATH := $(LIBDIR)
 
 MODULES     := crc32 adler32 sha1 sha256 b64 ofsdelta delta huff deflate inflate \
-               pack objmodel refs idxhash
+               pack objmodel refs idxhash packread odb odbio history
 # У crc32 свой набор векторов (build/vectors.inc, tools/vectors.py), у
 # остальных — build/vectors_<модуль>.inc из tools/vectors_<модуль>.py.
 VECSRC      := $(filter-out crc32,$(MODULES))
@@ -32,13 +32,15 @@ VENASM      := $(BUILD)/vectors_ofsdelta_nasm.inc $(BUILD)/vectors_delta_nasm.in
                $(BUILD)/vectors_huff_nasm.inc $(BUILD)/vectors_deflate_nasm.inc \
                $(BUILD)/vectors_inflate_nasm.inc $(BUILD)/vectors_pack_nasm.inc \
                $(BUILD)/vectors_objmodel_nasm.inc $(BUILD)/vectors_refs_nasm.inc \
-               $(BUILD)/vectors_idxhash_nasm.inc
+               $(BUILD)/vectors_idxhash_nasm.inc $(BUILD)/vectors_packread_nasm.inc \
+               $(BUILD)/vectors_odb_nasm.inc $(BUILD)/vectors_odbio_nasm.inc
 HARNESS     := $(addprefix $(BUILD)/harness_,$(MODULES))
 MODULE_OBJS := $(addprefix $(BUILD)/,$(MODULES:=.o))
 HARNESS_OBJS:= $(addsuffix .o,$(HARNESS))
 # x86-64 объекты ядра для дифференциала и сверки таблиц
 X86MODULES  := adler32 sha1 sha256 b64 crc32 ofsdelta delta deltaapply huff \
-               deflate inflate pack objmodel refs idxhash
+               deflate inflate pack objmodel refs idxhash \
+               packread odb odbio history
 
 # Объекты модулей и .inc нужны целям check-tables/diff-x86: без .SECONDARY make
 # сносит их как «промежуточные» файлы шаблонных правил в конце прогона.
@@ -88,6 +90,33 @@ $(BUILD)/harness_inflate: $(BUILD)/harness_inflate.o $(BUILD)/inflate.o \
                           $(BUILD)/deflate.o $(BUILD)/huff.o $(BUILD)/adler32.o
 	$(LD) -o $@ $^ -e _start
 
+# odb — деревья, теги и поиск по индексу: objmodel (hex и заголовки),
+# refs (строка объектов.idx), idxhash (таблица гнёзд).
+$(BUILD)/harness_odb: $(BUILD)/harness_odb.o $(BUILD)/odb.o $(BUILD)/objmodel.o \
+                      $(BUILD)/refs.o $(BUILD)/idxhash.o
+	$(LD) -o $@ $^ -e _start
+
+# odbio — хранилище: свой поточный SHA-1 плюс odb (поиск по индексу)
+# и objmodel (заголовок объекта, hex).
+$(BUILD)/harness_odbio: $(BUILD)/harness_odbio.o $(BUILD)/odbio.o $(BUILD)/odb.o \
+                        $(BUILD)/objmodel.o $(BUILD)/refs.o $(BUILD)/idxhash.o
+	$(LD) -o $@ $^ -e _start
+
+# history — обход истории: objmodel (поля коммита) плюс свои порядки
+# очереди и таблица «уже видели» (2^8 записей по 24 байта).
+$(BUILD)/harness_history.o: tests/harness_history.S $(BUILD)/vectors_history.inc tests/harness_util.inc | $(BUILD)
+	$(AS) -I . -o $@ $<
+
+$(BUILD)/harness_history: $(BUILD)/harness_history.o $(BUILD)/history.o $(BUILD)/objmodel.o
+	$(LD) -o $@ $^ -e _start
+
+# Разбор пака разжимает тела нашим inflate (сам он опирается на таблицы
+# deflate и adler32).
+$(BUILD)/harness_packread: $(BUILD)/harness_packread.o $(BUILD)/packread.o \
+                           $(BUILD)/inflate.o $(BUILD)/deflate.o $(BUILD)/huff.o \
+                           $(BUILD)/adler32.o
+	$(LD) -o $@ $^ -e _start
+
 # Запись пака сжимает тело нашим deflate и считает SHA-1 трейлера; слой ссылок
 # зовёт sha_hex_to_bin из objmodel, а слой хеш-таблицы — разбор строки индекса
 # из refs.
@@ -116,7 +145,7 @@ test: $(HARNESS)
 # (только если он рядом лежит; иначе шаг честно пропускается).
 # Пути Хаффмана и дельты сравниваются и по тексту NASM-исходника, и побайтово
 # с .rodata собранного x86-64 объекта — поэтому здесь собирается build/x86/huff.o.
-check-tables: $(addprefix $(BUILD)/,crc32.o sha256.o b64.o huff.o delta.o deflate.o inflate.o pack.o objmodel.o refs.o)
+check-tables: $(addprefix $(BUILD)/,crc32.o sha256.o b64.o huff.o delta.o deflate.o inflate.o pack.o objmodel.o refs.o packread.o odb.o history.o)
 	@if [ -f "$(X86DIR)/src/sha256.asm" ] && [ -f "$(X86DIR)/src/b64.asm" ]; then \
 	  mkdir -p $(BUILD)/x86; \
 	  $(NASM) -f elf64 -o $(BUILD)/x86/huff.o $(X86DIR)/src/huff.asm || exit 1; \
@@ -125,6 +154,9 @@ check-tables: $(addprefix $(BUILD)/,crc32.o sha256.o b64.o huff.o delta.o deflat
 	  $(NASM) -f elf64 -o $(BUILD)/x86/pack.o $(X86DIR)/src/pack.asm || exit 1; \
 	  $(NASM) -f elf64 -o $(BUILD)/x86/objmodel.o $(X86DIR)/src/objmodel.asm || exit 1; \
 	  $(NASM) -f elf64 -o $(BUILD)/x86/refs.o $(X86DIR)/src/refs.asm || exit 1; \
+	  $(NASM) -f elf64 -o $(BUILD)/x86/packread.o $(X86DIR)/src/packread.asm || exit 1; \
+	  $(NASM) -f elf64 -o $(BUILD)/x86/odb.o $(X86DIR)/src/odb.asm || exit 1; \
+	  $(NASM) -f elf64 -o $(BUILD)/x86/history.o $(X86DIR)/src/history.asm || exit 1; \
 	  $(PYTHON) tools/check_tables.py --objdir $(BUILD) --x86dir $(X86DIR) \
 	      --objcopy $(OBJCOPY) --x86objdir $(BUILD)/x86; \
 	else \

@@ -123,6 +123,27 @@
   с собранным объектом); дифференциал вырос до **2 038 254 байт** и совпал
   байт в байт. Подробный отчёт — `build/port-batch5-progress.md`.
 
+- Партия 6 (2026-12-13): модуль 9б целиком — `packread`, `odb`, `odbio`,
+  `history`. `src/packread.S` — заголовок пака, заголовки записей,
+  расстояние OFS_DELTA, SHA базы REF_DELTA и разжатие тела записи
+  (`pack_read_header`, `pack_next_header`, `pack_read_ofs`,
+  `pack_read_ref_delta`, `pack_inflate_entry`); `src/odb.S` — деревья,
+  annotated tag и поиск по индексам (12 функций, включая префиксные поиски
+  и разыменование цепочки тегов); `src/odbio.S` — хранилище объектов со
+  своим поточным SHA-1; `src/history.S` — поля коммита, пояс, календарь
+  (Hinnant), таблица «уже видели» и очередь по дате (обход в порядке
+  `git rev-list`). Харнессы: packread 178, odb 349, odbio 131, history 456
+  случаев (всего 1 114 новых проверок). Эталоны — настоящий git:
+  `repack` + `verify-pack -v` (разбор настоящего пака и дельт), `ls-tree`,
+  `rev-parse <tag>^{}`, `rev-parse --disambiguate`, `rev-parse --short`,
+  `cat-file`, `hash-object`, `rev-list` и `rev-list --no-merges`.
+  `make test` — 18 модулей PASS; `check-tables` дополнительно сверяет
+  константы `packread`, таблицу `odb_hex_tab` + ключевые слова тега +
+  раскладку `.idx` и имена дат `history`; дифференциал вырос до
+  **2 072 704 байт** (+34 450) и совпал байт в байт фазами packread (5),
+  odb (11 — без `odb_resolve_deref`), odbio (4) и history (6). Подробный
+  отчёт — `build/port-batch6-progress.md`.
+
 ## 7. Прогон на реальном Android-устройстве (2026-12-13)
 
 Устройство: **HRY-LX1 (Huawei P10 Lite), Android 10, ABI arm64-v8a**, `uname -m` = aarch64.

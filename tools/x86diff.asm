@@ -12,6 +12,37 @@ extern b64_decode
 extern crc32_update
 extern crc32_finish
 
+extern pack_read_header
+extern pack_next_header
+extern pack_read_ofs
+extern pack_read_ref_delta
+extern pack_inflate_entry
+
+extern tree_next_entry
+extern tree_find_entry
+extern tag_field
+extern tag_target
+extern odb_idx_find
+extern odb_gitidx_find
+extern odb_gitidx_prefix_range
+extern odb_shortest_unique
+extern odb_find_prefix
+extern odb_prefix_candidates
+extern odb_shortest_prefix
+
+extern odb_open
+extern odb_get
+extern object_sha
+extern odb_put
+
+extern commit_next_parent
+extern commit_committer_time
+extern ident_time
+extern ident_calendar
+extern hist_seen
+extern hist_pq_push
+extern hist_pq_pop
+
 global _start
 
 ; Порядок случаев (одинаковый в обоих драйверах):
@@ -47,6 +78,24 @@ cns_a:      resq 1
 cns_b:      resq 1
 cns_c:      resq 1
 cns_d:      resq 1
+od_gbuf:    resb 65536
+od_scratch: resb 128
+od_res:     resq 1
+od_b20:     resb 20
+od_out:     resb 256
+od_tag:     resb 4096
+od_tbl:     resb 2048
+od_line:    resb 256
+od_put_ctx: resq 2
+od_put_len: resq 1
+od_put_bin: resb 65536
+od_put_idx: resb 4096
+od_htbl:    resb 6144
+od_queue:   resb 1808
+od_tbuf:    resq 1
+od_sbuf:    resb 24
+od_ibuf:    resb 256
+od_ires:    resq 3
 
 section .rodata
 str_abc:  db "abc"
@@ -1312,6 +1361,893 @@ _start:
     jmp     .d_ixf
 .d_ixf_done:
 
+    ; --- packread: заголовок пака ---
+    lea     rbx, [pr_hdr_tab]
+    mov     r13, [pr_hdr_count]
+    xor     rbp, rbp
+.d_prh:
+    cmp     rbp, r13
+    jae     .d_prh_done
+    mov     r15, rbp
+    imul    r15, 40
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 8]
+    call    pack_read_header
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    jz      .d_prh_next
+    mov     [r12], rdx
+    mov     [r12 + 8], rcx
+    add     r12, 16
+.d_prh_next:
+    inc     rbp
+    jmp     .d_prh
+.d_prh_done:
+
+    ; --- packread: заголовок записи ---
+    lea     rbx, [pr_nh_tab]
+    mov     r13, [pr_nh_count]
+    xor     rbp, rbp
+.d_prn:
+    cmp     rbp, r13
+    jae     .d_prn_done
+    mov     r15, rbp
+    imul    r15, 56
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 8]
+    add     rsi, rdi
+    mov     rdx, [r15 + 16]
+    add     rdx, rdi
+    call    pack_next_header
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    jz      .d_prn_next
+    mov     [r12], r8
+    mov     [r12 + 8], rcx
+    sub     rdx, rdi
+    mov     [r12 + 16], rdx
+    add     r12, 24
+.d_prn_next:
+    inc     rbp
+    jmp     .d_prn
+.d_prn_done:
+
+    ; --- packread: расстояние OFS_DELTA ---
+    lea     rbx, [pr_ofs_tab]
+    mov     r13, [pr_ofs_count]
+    xor     rbp, rbp
+.d_pro:
+    cmp     rbp, r13
+    jae     .d_pro_done
+    mov     r15, rbp
+    imul    r15, 48
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 8]
+    add     rsi, rdi
+    mov     rdx, [r15 + 16]
+    add     rdx, rdi
+    call    pack_read_ofs
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    jz      .d_pro_next
+    mov     [r12], rcx
+    sub     rdx, rdi
+    mov     [r12 + 8], rdx
+    add     r12, 16
+.d_pro_next:
+    inc     rbp
+    jmp     .d_pro
+.d_pro_done:
+
+    ; --- packread: SHA базы REF_DELTA ---
+    lea     rbx, [pr_ref_tab]
+    mov     r13, [pr_ref_count]
+    xor     rbp, rbp
+.d_prr:
+    cmp     rbp, r13
+    jae     .d_prr_done
+    mov     r15, rbp
+    imul    r15, 48
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 8]
+    add     rsi, rdi
+    mov     rdx, [r15 + 16]
+    add     rdx, rdi
+    call    pack_read_ref_delta
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    jz      .d_prr_next
+    sub     r9, rdi
+    mov     [r12], r9
+    sub     rdx, rdi
+    mov     [r12 + 8], rdx
+    add     r12, 16
+.d_prr_next:
+    inc     rbp
+    jmp     .d_prr
+.d_prr_done:
+
+    ; --- packread: разжатие тела записи ---
+    lea     rbx, [pr_inf_tab]
+    mov     r13, [pr_inf_count]
+    xor     rbp, rbp
+.d_pri:
+    cmp     rbp, r13
+    jae     .d_pri_done
+    mov     r15, rbp
+    imul    r15, 72
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 16]
+    add     rsi, rdi
+    mov     rdx, [r15 + 24]
+    add     rdx, rdi
+    lea     rcx, [od_gbuf]
+    mov     r8, [r15 + 32]
+    mov     [cns_a], rdi
+    call    pack_inflate_entry
+    mov     rdi, [cns_a]
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    js      .d_pri_next
+    mov     rcx, r9
+    sub     rcx, rdi
+    mov     [r12], rcx
+    add     r12, 8
+    mov     rcx, rax
+    lea     rsi, [od_gbuf]
+    call    .copy_out
+.d_pri_next:
+    inc     rbp
+    jmp     .d_pri
+.d_pri_done:
+
+
+    ; --- odb: перечисление записей дерева ---
+    lea     rbx, [od_tne_tab]
+    mov     r13, [od_tne_count]
+    xor     rbp, rbp
+.d_tne:
+    cmp     rbp, r13
+    jae     .d_tne_done
+    mov     r15, rbp
+    imul    r15, 72
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 8]
+    mov     rdx, [r15 + 16]
+    test    rdx, rdx
+    jz      .d_tne_call
+    add     rdx, rdi
+.d_tne_call:
+    mov     [cns_a], rdi
+    call    tree_next_entry
+    mov     rdi, [cns_a]
+    cmp     rax, -1
+    je      .d_tne_bad
+    test    rax, rax
+    jz      .d_tne_none
+    sub     rax, rdi
+    mov     [r12], rax
+    mov     [r12 + 8], rcx
+    mov     [r12 + 16], r8
+    sub     r9, rdi
+    mov     [r12 + 24], r9
+    sub     rdx, rdi
+    mov     [r12 + 32], rdx
+    add     r12, 40
+    jmp     .d_tne_next
+.d_tne_none:
+    mov     qword [r12], 0
+    add     r12, 8
+    jmp     .d_tne_next
+.d_tne_bad:
+    mov     qword [r12], -1
+    add     r12, 8
+.d_tne_next:
+    inc     rbp
+    jmp     .d_tne
+.d_tne_done:
+
+    ; --- odb: поиск записи дерева ---
+    lea     rbx, [od_tfe_tab]
+    mov     r13, [od_tfe_count]
+    xor     rbp, rbp
+.d_tfe:
+    cmp     rbp, r13
+    jae     .d_tfe_done
+    mov     r15, rbp
+    imul    r15, 56
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     [cns_a], rdi
+    mov     rsi, [r15 + 8]
+    mov     rdx, [r15 + 16]
+    mov     rcx, [r15 + 24]
+    call    tree_find_entry
+    mov     rdi, [cns_a]
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_tfe_next
+    mov     [r12], r8
+    sub     r9, rdi
+    mov     [r12 + 8], r9
+    add     r12, 16
+.d_tfe_next:
+    inc     rbp
+    jmp     .d_tfe
+.d_tfe_done:
+
+    ; --- odb: поле annotated tag ---
+    lea     rbx, [od_tgf_tab]
+    mov     r13, [od_tgf_count]
+    xor     rbp, rbp
+.d_tgf:
+    cmp     rbp, r13
+    jae     .d_tgf_done
+    mov     r15, rbp
+    imul    r15, 56
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     [cns_a], rdi
+    mov     rsi, [r15 + 8]
+    mov     rdx, [r15 + 16]
+    mov     rcx, [r15 + 24]
+    call    tag_field
+    mov     rdi, [cns_a]
+    test    rax, rax
+    jz      .d_tgf_none
+    mov     qword [r12], 1
+    sub     rax, rdi
+    mov     [r12 + 8], rax
+    mov     [r12 + 16], r8
+    add     r12, 24
+    jmp     .d_tgf_next
+.d_tgf_none:
+    mov     qword [r12], 0
+    add     r12, 8
+.d_tgf_next:
+    inc     rbp
+    jmp     .d_tgf
+.d_tgf_done:
+
+    ; --- odb: цель annotated tag ---
+    lea     rbx, [od_tt_tab]
+    mov     r13, [od_tt_count]
+    xor     rbp, rbp
+.d_tt:
+    cmp     rbp, r13
+    jae     .d_tt_done
+    mov     r15, rbp
+    imul    r15, 48
+    add     r15, rbx
+    mov     rax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    lea     rax, [od_b20]
+    mov     [od_scratch + 16], rax
+    lea     rdi, [od_scratch]
+    call    tag_target
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_tt_next
+    mov     [r12], rdx
+    add     r12, 8
+    lea     rsi, [od_b20]
+    mov     rcx, 20
+    call    .copy_out
+.d_tt_next:
+    inc     rbp
+    jmp     .d_tt
+.d_tt_done:
+
+    ; --- odb: поиск 40 hex в objects.idx ---
+    lea     rbx, [od_oif_tab]
+    mov     r13, [od_oif_count]
+    xor     rbp, rbp
+.d_oif:
+    cmp     rbp, r13
+    jae     .d_oif_done
+    mov     r15, rbp
+    imul    r15, 56
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 8]
+    mov     rdx, [r15 + 16]
+    call    odb_idx_find
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_oif_next
+    mov     [r12], rdx
+    mov     [r12 + 8], rcx
+    mov     [r12 + 16], r8
+    add     r12, 24
+.d_oif_next:
+    inc     rbp
+    jmp     .d_oif
+.d_oif_done:
+
+    ; --- odb: поиск в .idx пака v2 ---
+    lea     rbx, [od_gif_tab]
+    mov     r13, [od_gif_count]
+    xor     rbp, rbp
+.d_gif:
+    cmp     rbp, r13
+    jae     .d_gif_done
+    mov     r15, rbp
+    imul    r15, 48
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 8]
+    mov     rdx, [r15 + 16]
+    call    odb_gitidx_find
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_gif_next
+    mov     [r12], r8
+    mov     [r12 + 8], r9
+    add     r12, 16
+.d_gif_next:
+    inc     rbp
+    jmp     .d_gif
+.d_gif_done:
+
+    ; --- odb: диапазон имён .idx по префиксу ---
+    lea     rbx, [od_gipr_tab]
+    mov     r13, [od_gipr_count]
+    xor     rbp, rbp
+.d_gipr:
+    cmp     rbp, r13
+    jae     .d_gipr_done
+    mov     r15, rbp
+    imul    r15, 64
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 8]
+    mov     rdx, [r15 + 16]
+    mov     rcx, [r15 + 24]
+    call    odb_gitidx_prefix_range
+    mov     [r12], rax
+    mov     [r12 + 8], r8
+    mov     [r12 + 16], r9
+    mov     [r12 + 24], rdx
+    add     r12, 32
+    inc     rbp
+    jmp     .d_gipr
+.d_gipr_done:
+
+    ; --- odb: кратчайший однозначный префикс по objects.idx ---
+    lea     rbx, [od_su_tab]
+    mov     r13, [od_su_count]
+    xor     rbp, rbp
+.d_su:
+    cmp     rbp, r13
+    jae     .d_su_done
+    mov     r15, rbp
+    imul    r15, 40
+    add     r15, rbx
+    mov     rax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    mov     rax, [r15 + 16]
+    mov     [od_scratch + 16], rax
+    lea     rax, [od_res]
+    mov     [od_scratch + 24], rax
+    lea     rdi, [od_scratch]
+    call    odb_shortest_unique
+    mov     [r12], rax
+    mov     rax, [od_res]
+    mov     [r12 + 8], rax
+    add     r12, 16
+    inc     rbp
+    jmp     .d_su
+.d_su_done:
+
+    ; --- odb: совпадения префикса в objects.idx ---
+    lea     rbx, [od_fp_tab]
+    mov     r13, [od_fp_count]
+    xor     rbp, rbp
+.d_fp:
+    cmp     rbp, r13
+    jae     .d_fp_done
+    mov     r15, rbp
+    imul    r15, 56
+    add     r15, rbx
+    mov     rax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    mov     rax, [r15 + 16]
+    mov     [od_scratch + 16], rax
+    mov     rax, [r15 + 24]
+    mov     [od_scratch + 24], rax
+    lea     rax, [od_b20]
+    mov     [od_scratch + 32], rax
+    lea     rdi, [od_scratch]
+    call    odb_find_prefix
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_fp_next
+    lea     rsi, [od_b20]
+    mov     rcx, 20
+    call    .copy_out
+.d_fp_next:
+    inc     rbp
+    jmp     .d_fp
+.d_fp_done:
+
+    ; --- odb: кандидаты по префиксу в отсортированном наборе ---
+    lea     rbx, [od_pc_tab]
+    mov     r13, [od_pc_count]
+    xor     rbp, rbp
+.d_pc:
+    cmp     rbp, r13
+    jae     .d_pc_done
+    mov     r15, rbp
+    imul    r15, 72
+    add     r15, rbx
+    mov     rax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    mov     rax, [r15 + 16]
+    mov     [od_scratch + 16], rax
+    mov     rax, [r15 + 24]
+    mov     [od_scratch + 24], rax
+    lea     rax, [od_out]
+    mov     [od_scratch + 32], rax
+    mov     rax, [r15 + 40]
+    mov     [od_scratch + 40], rax
+    lea     rdi, [od_scratch]
+    call    odb_prefix_candidates
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    jle     .d_pc_next
+    mov     rcx, rax
+    imul    rcx, 20
+    lea     rsi, [od_out]
+    call    .copy_out
+.d_pc_next:
+    inc     rbp
+    jmp     .d_pc
+.d_pc_done:
+
+    ; --- odb: кратчайший префикс по набору ключей ---
+    lea     rbx, [od_sp_tab]
+    mov     r13, [od_sp_count]
+    xor     rbp, rbp
+.d_sp:
+    cmp     rbp, r13
+    jae     .d_sp_done
+    mov     r15, rbp
+    imul    r15, 40
+    add     r15, rbx
+    mov     rax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    mov     rax, [r15 + 16]
+    mov     [od_scratch + 16], rax
+    lea     rax, [od_res]
+    mov     [od_scratch + 24], rax
+    lea     rdi, [od_scratch]
+    call    odb_shortest_prefix
+    mov     [r12], rax
+    mov     rax, [od_res]
+    mov     [r12 + 8], rax
+    add     r12, 16
+    inc     rbp
+    jmp     .d_sp
+.d_sp_done:
+
+
+    ; --- odbio: число строк индекса ---
+    lea     rbx, [ob_open_tab]
+    mov     r13, [ob_open_count]
+    xor     rbp, rbp
+.d_obo:
+    cmp     rbp, r13
+    jae     .d_obo_done
+    mov     r15, rbp
+    imul    r15, 24
+    add     r15, rbx
+    mov     rax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    lea     rdi, [od_scratch]
+    call    odb_open
+    mov     [r12], rax
+    add     r12, 8
+    inc     rbp
+    jmp     .d_obo
+.d_obo_done:
+
+    ; --- odbio: чтение объекта ---
+    lea     rbx, [ob_get_tab]
+    mov     r13, [ob_get_count]
+    xor     rbp, rbp
+.d_obg:
+    cmp     rbp, r13
+    jae     .d_obg_done
+    mov     r15, rbp
+    imul    r15, 72
+    add     r15, rbx
+    mov     rax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    mov     rax, [r15 + 16]
+    mov     [od_scratch + 16], rax
+    mov     rax, [r15 + 24]
+    mov     [od_scratch + 24], rax
+    mov     rax, [r15 + 32]
+    mov     [od_scratch + 32], rax
+    lea     rax, [od_gbuf]
+    mov     [od_scratch + 40], rax
+    mov     rax, [r15 + 40]
+    mov     [od_scratch + 48], rax
+    lea     rdi, [od_scratch]
+    call    odb_get
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    jle     .d_obg_next
+    mov     rcx, rax
+    lea     rsi, [od_gbuf]
+    call    .copy_out
+.d_obg_next:
+    inc     rbp
+    jmp     .d_obg
+.d_obg_done:
+
+    ; --- odbio: SHA-1 объекта git ---
+    lea     rbx, [ob_sha_tab]
+    mov     r13, [ob_sha_count]
+    xor     rbp, rbp
+.d_obs:
+    cmp     rbp, r13
+    jae     .d_obs_done
+    mov     r15, rbp
+    imul    r15, 48
+    add     r15, rbx
+    mov     eax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    mov     rax, [r15 + 16]
+    mov     [od_scratch + 16], rax
+    lea     rax, [od_b20]
+    mov     [od_scratch + 24], rax
+    lea     rdi, [od_scratch]
+    call    object_sha
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_obs_next
+    lea     rsi, [od_b20]
+    mov     rcx, 20
+    call    .copy_out
+.d_obs_next:
+    inc     rbp
+    jmp     .d_obs
+.d_obs_done:
+
+    ; --- odbio: запись объекта ---
+    lea     rbx, [ob_put_tab]
+    mov     r13, [ob_put_count]
+    xor     rbp, rbp
+.d_obp:
+    cmp     rbp, r13
+    jae     .d_obp_done
+    mov     r15, rbp
+    imul    r15, 72
+    add     r15, rbx
+    call    .reset_put
+    mov     eax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    mov     rax, [r15 + 16]
+    mov     [od_scratch + 16], rax
+    lea     rax, [od_cb_put]
+    mov     [od_scratch + 24], rax
+    lea     rax, [od_put_ctx]
+    mov     [od_scratch + 32], rax
+    lea     rax, [od_cb_line]
+    mov     [od_scratch + 40], rax
+    lea     rax, [od_line]
+    mov     [od_scratch + 48], rax
+    mov     rax, [r15 + 24]
+    mov     [od_scratch + 56], rax
+    lea     rdi, [od_scratch]
+    call    odb_put
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_obp_next
+    mov     rcx, [r15 + 48]
+    mov     [r12], rcx
+    add     r12, 8
+    lea     rsi, [od_line]
+    call    .copy_out
+    mov     rcx, [r15 + 64]
+    mov     [r12], rcx
+    add     r12, 8
+    lea     rsi, [od_put_bin]
+    call    .copy_out
+.d_obp_next:
+    inc     rbp
+    jmp     .d_obp
+.d_obp_done:
+
+
+    ; --- history: следующий родитель коммита ---
+    lea     rbx, [hi_cnp_tab]
+    mov     r13, [hi_cnp_count]
+    xor     rbp, rbp
+.d_cnp:
+    cmp     rbp, r13
+    jae     .d_cnp_done
+    mov     r15, rbp
+    imul    r15, 48
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     [cns_a], rdi
+    mov     rsi, [r15 + 8]
+    mov     rdx, [r15 + 16]
+    call    commit_next_parent
+    mov     rdi, [cns_a]
+    test    rax, rax
+    jz      .d_cnp_none
+    sub     rax, rdi
+    mov     [r12], rax
+    add     r12, 8
+    jmp     .d_cnp_cur
+.d_cnp_none:
+    mov     qword [r12], 0
+    add     r12, 8
+.d_cnp_cur:
+    mov     [r12], rdx
+    add     r12, 8
+    inc     rbp
+    jmp     .d_cnp
+.d_cnp_done:
+
+    ; --- history: время коммитера ---
+    lea     rbx, [hi_cct_tab]
+    mov     r13, [hi_cct_count]
+    xor     rbp, rbp
+.d_cct:
+    cmp     rbp, r13
+    jae     .d_cct_done
+    mov     r15, rbp
+    imul    r15, 24
+    add     r15, rbx
+    mov     rdi, [r15]
+    mov     rsi, [r15 + 8]
+    call    commit_committer_time
+    mov     [r12], rax
+    add     r12, 8
+    inc     rbp
+    jmp     .d_cct
+.d_cct_done:
+
+    ; --- history: секунды и пояс из строки идентичности ---
+    lea     rbx, [hi_it_tab]
+    mov     r13, [hi_it_count]
+    xor     rbp, rbp
+.d_ith:
+    cmp     rbp, r13
+    jae     .d_ith_done
+    mov     r15, rbp
+    imul    r15, 64
+    add     r15, rbx
+    mov     rax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    mov     rax, [r15 + 16]
+    mov     [od_scratch + 16], rax
+    mov     rax, [r15 + 24]
+    mov     [od_scratch + 24], rax
+    lea     rax, [od_ires]
+    mov     [od_scratch + 32], rax
+    mov     qword [od_ires], 0
+    mov     qword [od_ires + 8], 0
+    mov     qword [od_ires + 16], 0
+    lea     rdi, [od_scratch]
+    call    ident_time
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_ith_next
+    mov     rax, [od_ires]
+    mov     [r12], rax
+    mov     rax, [od_ires + 8]
+    mov     [r12 + 8], rax
+    mov     rax, [od_ires + 16]
+    mov     [r12 + 16], rax
+    add     r12, 24
+.d_ith_next:
+    inc     rbp
+    jmp     .d_ith
+.d_ith_done:
+
+    ; --- history: календарный текст ---
+    lea     rbx, [hi_ic_tab]
+    mov     r13, [hi_ic_count]
+    xor     rbp, rbp
+.d_ich:
+    cmp     rbp, r13
+    jae     .d_ich_done
+    mov     r15, rbp
+    imul    r15, 56
+    add     r15, rbx
+    mov     rax, [r15]
+    mov     [od_scratch], rax
+    mov     rax, [r15 + 8]
+    mov     [od_scratch + 8], rax
+    mov     rax, [r15 + 16]
+    mov     [od_scratch + 16], rax
+    lea     rax, [od_ibuf]
+    mov     [od_scratch + 24], rax
+    mov     qword [od_scratch + 32], 256
+    mov     rax, [r15 + 24]
+    mov     [od_scratch + 40], rax
+    lea     rdi, [od_scratch]
+    call    ident_calendar
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    js      .d_ich_next
+    mov     rcx, rax
+    lea     rsi, [od_ibuf]
+    call    .copy_out
+.d_ich_next:
+    inc     rbp
+    jmp     .d_ich
+.d_ich_done:
+
+    ; --- history: таблица «уже видели» ---
+    lea     rbx, [hi_seen_tab]
+    mov     r13, [hi_seen_count]
+    xor     rbp, rbp
+.d_seen:
+    cmp     rbp, r13
+    jae     .d_seen_done
+    mov     r15, rbp
+    imul    r15, 24
+    add     r15, rbx
+    call    .reset_hist
+    mov     rax, [r15]
+    mov     [cns_a], rax             ; число ключей
+    mov     rax, [r15 + 8]
+    mov     [cns_b], rax             ; ключи
+    mov     qword [cns_c], 0
+.d_seen_key:
+    mov     rax, [cns_c]
+    cmp     rax, [cns_a]
+    jae     .d_seen_next
+    imul    rax, 20
+    add     rax, [cns_b]             ; ключ
+    lea     rdx, [od_htbl]
+    mov     [od_scratch], rdx
+    mov     qword [od_scratch + 8], 8
+    xor     rcx, rcx
+.d_seen_copy:
+    cmp     rcx, 20
+    jae     .d_seen_ready
+    mov     r8b, [rax + rcx]
+    mov     [od_scratch + 16 + rcx], r8b
+    inc     rcx
+    jmp     .d_seen_copy
+.d_seen_ready:
+    lea     rdi, [od_scratch]
+    call    hist_seen
+    mov     [r12], rax
+    add     r12, 8
+    inc     qword [cns_c]
+    jmp     .d_seen_key
+.d_seen_next:
+    inc     rbp
+    jmp     .d_seen
+.d_seen_done:
+
+    ; --- history: очередь по дате ---
+    lea     rbx, [hi_pq_tab]
+    mov     r13, [hi_pq_count]
+    xor     rbp, rbp
+.d_pq:
+    cmp     rbp, r13
+    jae     .d_pq_done
+    mov     r15, rbp
+    imul    r15, 56
+    add     r15, rbx
+    call    .reset_hist
+    mov     rax, [r15]
+    mov     [cns_a], rax             ; сколько класть
+    mov     rax, [r15 + 8]
+    mov     [cns_b], rax             ; записи
+    mov     qword [cns_c], 0
+.d_pq_push:
+    mov     rax, [cns_c]
+    cmp     rax, [cns_a]
+    jae     .d_pq_pops
+    imul    rax, 28
+    add     rax, [cns_b]
+    mov     rcx, [rax]               ; время
+    lea     rdi, [od_scratch]
+    lea     rdx, [od_queue]
+    mov     [od_scratch], rdx
+    mov     [od_scratch + 8], rcx
+    add     rax, 8
+    xor     rcx, rcx
+.d_pq_copy:
+    cmp     rcx, 20
+    jae     .d_pq_ready
+    mov     r8b, [rax + rcx]
+    mov     [od_scratch + 16 + rcx], r8b
+    inc     rcx
+    jmp     .d_pq_copy
+.d_pq_ready:
+    lea     rdi, [od_scratch]
+    call    hist_pq_push
+    mov     [r12], rax
+    add     r12, 8
+    inc     qword [cns_c]
+    jmp     .d_pq_push
+.d_pq_pops:
+    mov     rax, [r15 + 16]
+    mov     [cns_a], rax             ; сколько снимать
+    mov     qword [cns_c], 0
+.d_pq_pop:
+    mov     rax, [cns_c]
+    cmp     rax, [cns_a]
+    jae     .d_pq_next
+    lea     rax, [od_queue]
+    mov     [od_scratch], rax
+    lea     rax, [od_tbuf]
+    mov     [od_scratch + 8], rax
+    lea     rax, [od_sbuf]
+    mov     [od_scratch + 16], rax
+    lea     rdi, [od_scratch]
+    call    hist_pq_pop
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_pq_pop_next
+    mov     rax, [od_tbuf]
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [od_sbuf]
+    mov     rcx, 20
+    call    .copy_out
+.d_pq_pop_next:
+    inc     qword [cns_c]
+    jmp     .d_pq_pop
+.d_pq_next:
+    inc     rbp
+    jmp     .d_pq
+.d_pq_done:
+
     ; записать поток результатов и выйти
     lea     rsi, [buf_out]
     mov     rdx, r12
@@ -1323,6 +2259,24 @@ _start:
     mov     rax, 60
     xor     edi, edi
     syscall
+
+.reset_put:
+    lea     rax, [od_put_bin]
+    mov     [od_put_ctx], rax
+    mov     qword [od_put_ctx + 8], 0
+    mov     qword [od_put_len], 0
+    mov     qword [od_put_idx], 0
+    ret
+
+.reset_hist:
+    lea     rdi, [od_htbl]
+    mov     ecx, 768
+    xor     eax, eax
+    rep     stosq
+    lea     rdi, [od_queue]
+    mov     qword [rdi], 64
+    mov     qword [rdi + 8], 0
+    ret
 
 ; .copy_out: rsi = источник, rcx = длина — копирует в курсор r12.
 ; .fill: rdi = длина, rsi = буфер -> buf[i] = (i*37+11) & 0xFF.
@@ -1383,3 +2337,63 @@ section .note.GNU-stack noalloc noexec nowrite progbits
 %include "build/vectors_objmodel_nasm.inc"
 %include "build/vectors_refs_nasm.inc"
 %include "build/vectors_idxhash_nasm.inc"
+%include "build/vectors_packread_nasm.inc"
+%include "build/vectors_odb_nasm.inc"
+%include "build/vectors_odbio_nasm.inc"
+%include "build/vectors_history_nasm.inc"
+section .text
+od_cb:
+    xor     r8, r8
+.cb_loop:
+    cmp     r8, rcx
+    jae     .cb_done
+    mov     r9, rsi
+    add     r9, r8
+    mov     al, [rdi + r9]
+    mov     [rdx + r8], al
+    inc     r8
+    jmp     .cb_loop
+.cb_done:
+    mov     rax, rcx
+    ret
+
+; odmio-колбэки: не-локальные метки, объявлены после всех локальных.
+section .text
+od_cb_bad:
+    mov     rax, -1
+    ret
+od_cb_put:
+    mov     r8, [rdi]
+    mov     r9, [rdi + 8]
+    mov     r10, r9
+    xor     r11, r11
+.cptr_loop:
+    cmp     r11, rdx
+    jae     .cptr_done
+    mov     r9, [rdi + 8]
+    add     r9, r11
+    mov     al, [rsi + r11]
+    mov     [r8 + r9], al
+    inc     r11
+    jmp     .cptr_loop
+.cptr_done:
+    add     [rdi + 8], rdx
+    mov     rax, r10
+    ret
+od_cb_line:
+    lea     r8, [od_put_idx]
+    mov     r9, [r8]
+    xor     r10, r10
+.cln_loop:
+    cmp     r10, rdx
+    jae     .cln_done
+    mov     al, [rsi + r10]
+    lea     r11, [r8 + 8]
+    add     r11, r9
+    mov     [r11 + r10], al
+    inc     r10
+    jmp     .cln_loop
+.cln_done:
+    add     [r8], rdx
+    xor     eax, eax
+    ret

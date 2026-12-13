@@ -31,17 +31,27 @@
 | objmodel (8) | `src/objmodel.S` | `obj_parse_header`, `obj_header_encode`, `sha_hex_to_bin`, `sha_bin_to_hex`, `commit_next_sha`, `commit_tree_sha` | 113 |
 | refs (9а) | `src/refs.S` | `ref_name_valid`, `ref_parse_loose`, `ref_short_name`, `refs_next_packed`, `refs_find_packed`, `odb_idx_parse_line` | 152 |
 | idxhash (9а) | `src/idxhash.S` | `odb_idx_hash_build`, `odb_idx_hash_find`, `odb_get_hashed`, `idxhash_slot`, `idx_line_end` | 80 |
+| packread (9б) | `src/packread.S` | `pack_read_header`, `pack_next_header`, `pack_read_ofs`, `pack_read_ref_delta`, `pack_inflate_entry`, `packread_consts` | 178 |
+| odb (9б) | `src/odb.S` | `tree_next_entry`, `tree_find_entry`, `tag_field`, `tag_target`, `odb_idx_find`, `odb_gitidx_find`, `odb_gitidx_prefix_range`, `odb_shortest_unique`, `odb_find_prefix`, `odb_prefix_candidates`, `odb_shortest_prefix`, `odb_resolve_deref` | 349 |
+| odbio (9б) | `src/odbio.S` | `odb_open`, `odb_get`, `odb_put`, `object_sha` | 131 |
+| history (9б) | `src/history.S` | `commit_next_parent`, `commit_committer_time`, `ident_time`, `ident_calendar`, `hist_seen`, `hist_pq_push`, `hist_pq_pop`, `ic_weekdays`, `ic_months` | 456 |
 
 Модуль 7 (huff + deflate + inflate) перенесён целиком: сжатие и разжатие
 zlib-потоков на одних и тех же входах дают с x86-64 ядром одинаковые байты.
-Модули 8 и 9а (pack, objmodel, refs, idxhash) перенесены в партии 5:
-дифференциал с x86-64 ядром — 2 038 254 байта, меряются ещё и собранные паком
-байты (их принимает `git index-pack`), правила имён (их принимает
-`git check-ref-format`) и настоящие packed-refs из `git pack-refs`.
+Модули 8 и 9а (pack, objmodel, refs, idxhash) перенесены в партии 5,
+модуль 9б (packread, odb, odbio, history) — в партии 6: всего 18 модулей и
+624 новых случая. Дифференциал с x86-64 ядром — **2 072 704 байта** (было
+2 038 254); сверяются ещё и собранные паком байты (их принимает
+`git index-pack`), правила имён (`git check-ref-format`), настоящие
+packed-refs (`git pack-refs`), разбор настоящего пака (`git verify-pack -v`),
+деревья (`git ls-tree`), теги (`git rev-parse`), префиксы SHA
+(`git rev-parse --disambiguate`), короткие SHA (`rev-parse --short`) и обход
+истории (`git rev-list`, `rev-list --no-merges`).
 
 Отчёты по партиям: `build/port-batch3-progress.md` (модули 6 и 7а),
 `build/port-batch4-progress.md` (модуль 7б: deflate и inflate),
-`build/port-batch5-progress.md` (модули 8 и 9а: pack, objmodel, refs, idxhash).
+`build/port-batch5-progress.md` (модули 8 и 9а: pack, objmodel, refs, idxhash),
+`build/port-batch6-progress.md` (модуль 9б: packread, odb, odbio, history).
 
 ## Быстрый старт
 

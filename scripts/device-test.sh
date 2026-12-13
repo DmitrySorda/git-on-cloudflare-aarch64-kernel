@@ -21,7 +21,7 @@ v=$(timeout 20 "$ADB" -s "$SERIAL" shell uname -m 2>/dev/null | tr -d "\r"); ech
 
 timeout 30 "$ADB" -s "$SERIAL" shell "mkdir -p $T" >/dev/null 2>&1
 fails=0; total=0
-for n in crc32 adler32 sha1 sha256 b64 ofsdelta delta huff deflate inflate pack objmodel refs idxhash; do
+for n in crc32 adler32 sha1 sha256 b64 ofsdelta delta huff deflate inflate pack objmodel refs idxhash packread odb odbio history; do
   h=$ROOT/build/harness_$n
   [ -f "$h" ] || { echo "== $n: нет $h (сначала make)"; fails=$((fails+1)); continue; }
   timeout 60 "$ADB" -s "$SERIAL" push "$h" "$T/harness_$n" >/dev/null 2>&1 || { echo "== $n: push FAIL"; fails=$((fails+1)); continue; }

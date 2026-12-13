@@ -378,6 +378,77 @@ def main():
         ok &= check("objmodel .rodata x86-64", x86_rodata[:len(expected)],
                     expected)
 
+
+        # --- packread: константы формата (магия и порог длины пака) ---
+        text = (x86dir / "src" / "packread.asm").read_text(encoding="utf-8")
+        magic = re.search(r"cmp\s+dword\s+\[rdi\],\s*'([A-Za-z]{4})'", text)
+        least = re.search(r"pack_read_header:\s*\n\s*cmp\s+rsi,\s*(\d+)", text)
+        if not (magic and least):
+            raise SystemExit("packread.asm: константы не найдены")
+        expected_words = [int.from_bytes(magic.group(1).encode(), "little"),
+                          int(least.group(1))]
+        a64_rodata = dump_rodata(args.objcopy, objdir / "packread.o", workdir)
+        words_packread = [
+            int.from_bytes(a64_rodata[4 * index:4 * index + 4], "little")
+            for index in range(len(expected_words))
+        ]
+        ok &= check("packread константы", words_packread, expected_words)
+
+        # --- odb: таблица разрядов, ключевые слова тега, раскладка .idx ---
+        x86_odb = x86dir / "src" / "odb.asm"
+        hexes = x86_db_table(x86_odb, "odb_hex_tab")
+        if len(hexes) != 256:
+            raise SystemExit("odb.asm: odb_hex_tab разобран неверно (%d)"
+                             % len(hexes))
+        text = x86_odb.read_text(encoding="utf-8")
+        keywords = b""
+        for label in ("odb_tagk_object", "odb_tagk_type"):
+            block_text = text.split("\n" + label + ":")[1]
+            first = block_text.splitlines()[0]
+            value = re.search(r'"([^"]*)"', first)
+            if not value:
+                raise SystemExit("odb.asm: за %s нет строки db" % label)
+            keywords += value.group(1).encode()
+        a64_rodata = dump_rodata(args.objcopy, objdir / "odb.o", workdir)
+        ok &= check("odb odb_hex_tab[256]", a64_rodata[:256], hexes)
+        ok &= check("odb ключевые слова тега", a64_rodata[256:256 + len(keywords)],
+                    keywords)
+        x86_rodata = elf_rodata(x86objdir / "odb.o")
+        ok &= check("odb .rodata x86-64", x86_rodata[:256 + len(keywords)],
+                    hexes + keywords)
+        defines = dict(re.findall(r"^%define\s+(GITIDX_\w+)\s+(\d+)", text,
+                                  re.M))
+        wanted = ("GITIDX_HEAD", "GITIDX_TRAIL", "GITIDX_NAMES", "GITIDX_REC")
+        if any(name not in defines for name in wanted):
+            raise SystemExit("odb.asm: не все %s найдены" % (wanted,))
+        consts_at = 256 + len(keywords)
+        consts_at = (consts_at + 7) & ~7        # .align 8 перед odb_consts
+        words_odb = [
+            int.from_bytes(a64_rodata[consts_at + 4 * index:
+                                      consts_at + 4 * index + 4], "little")
+            for index in range(len(wanted))
+        ]
+        ok &= check("odb константы .idx", words_odb,
+                    [int(defines[name]) for name in wanted])
+
+        # --- history: имена дней недели и месяцев ---
+        text = (x86dir / "src" / "history.asm").read_text(encoding="utf-8")
+        names = b""
+        for label in ("ic_weekdays", "ic_months"):
+            block_text = text.split("\n" + label + ":")[1]
+            first = block_text.splitlines()[0]
+            value = re.search(r'"([^"]*)"', first)
+            if not value:
+                raise SystemExit("history.asm: за %s нет строки db" % label)
+            names += value.group(1).encode()
+        if len(names) != 57:
+            raise SystemExit("history.asm: разобрано %d байт вместо 57"
+                             % len(names))
+        a64_rodata = dump_rodata(args.objcopy, objdir / "history.o", workdir)
+        ok &= check("history имена дат", a64_rodata[:len(names)], names)
+        x86_rodata = elf_rodata(x86objdir / "history.o")
+        ok &= check("history .rodata x86-64", x86_rodata[:len(names)], names)
+
         # --- пак: константы формата ---
         expected_words = x86_pack_constants(x86dir / "src" / "pack.asm")
         a64_rodata = dump_rodata(args.objcopy, objdir / "pack.o", workdir)
