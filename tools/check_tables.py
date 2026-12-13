@@ -153,6 +153,69 @@ def x86_delta_equ(path):
     return values
 
 
+def x86_db_table(path, label):
+    """Байты, собранные из «db a, b, c» и «times N db V» после метки label."""
+    text = pathlib.Path(path).read_text(encoding="utf-8")
+    if ("\n" + label + ":") not in text:
+        raise SystemExit("%s: метка %s не найдена" % (path, label))
+    block = text.split("\n" + label + ":")[1]
+    out = bytearray()
+    started = False
+    for line in block.splitlines():
+        raw = line.split(";")[0].strip()
+        if not raw:
+            continue
+        if raw.startswith("times"):
+            match = re.match(r"times\s+(\d+)\s+db\s+(-?\d+)", raw)
+            if not match:
+                raise SystemExit("%s: не разобрано «%s»" % (label, raw))
+            out += bytes([int(match.group(2)) & 0xFF]) * int(match.group(1))
+            started = True
+            continue
+        if raw.startswith("db"):
+            values = [int(item.strip()) for item in raw[2:].split(",") if item.strip()]
+            out += bytes(values)
+            started = True
+            continue
+        if started:
+            break
+    return bytes(out)
+
+
+def x86_objmodel_rodata(path):
+    """obj_hdr_* и hex_digits из objmodel.asm: строки в db \"...\"."""
+    text = pathlib.Path(path).read_text(encoding="utf-8")
+    out = bytearray()
+    for label in ("obj_hdr_commit", "obj_hdr_tree", "obj_hdr_blob", "obj_hdr_tag",
+                  "hex_digits"):
+        block = text.split("\n" + label + ":")[1]
+        for line in block.splitlines():
+            raw = line.split(";")[0].strip()
+            if not raw:
+                continue
+            values = re.findall(r'"([^"]*)"', raw)
+            if not values:
+                raise SystemExit("%s: за меткой нет строки db" % label)
+            out += values[0].encode()
+            break
+    return bytes(out)
+
+
+def x86_pack_constants(path):
+    """Константы формата пака, зашитые в код src/pack.asm."""
+    text = pathlib.Path(path).read_text(encoding="utf-8")
+    magic_text = re.search(r"mov\s+dword \[rsi\],\s*'([A-Za-z]{4})'", text)
+    version = re.search(r"mov\s+dword \[rsi \+ 4\],\s*(0x[0-9A-Fa-f]+)", text)
+    header = re.search(r"pack_header:.*?mov\s+eax,\s+(\d+)", text, re.S)
+    shift = re.search(r"pack_obj_header:.*?shl\s+eax,\s+(\d+)", text, re.S)
+    delta = re.search(r"pack_entry_delta:.*?mov\s+edi,\s+(\d+)", text, re.S)
+    if not (magic_text and version and header and shift and delta):
+        raise SystemExit("pack.asm: не все константы найдены")
+    return [int.from_bytes(magic_text.group(1).encode(), "little"),
+            int(version.group(1), 16), int(header.group(1)), int(shift.group(1)),
+            int(delta.group(1))]
+
+
 def check(name, got, expected):
     if got == expected:
         print("  %-22s OK (%d значений)" % (name, len(expected)))
@@ -286,6 +349,43 @@ def main():
         x86_rodata = elf_rodata(x86objdir / "inflate.o")
         ok &= check("inflate .rodata x86-64", x86_rodata[:19], inf_order)
 
+        # --- ссылки: таблицы разрядов имён, hex и пробелов ---
+        # ref_disp/ref_hex/ref_space целиком живут в .rodata: сверяем и текст
+        # refs.asm, и побайтово .rodata собранного x86-64 объекта.
+        x86_refs = x86dir / "src" / "refs.asm"
+        disp = x86_db_table(x86_refs, "ref_disp")
+        hexes = x86_db_table(x86_refs, "ref_hex")
+        spaces = x86_db_table(x86_refs, "ref_space")
+        if (len(disp), len(hexes), len(spaces)) != (256, 256, 256):
+            raise SystemExit("refs.asm: таблицы разобраны неверно %s"
+                             % ((len(disp), len(hexes), len(spaces)),))
+        a64_rodata = dump_rodata(args.objcopy, objdir / "refs.o", workdir)
+        ok &= check("refs ref_disp[256]", a64_rodata[:256], disp)
+        ok &= check("refs ref_hex[256]", a64_rodata[256:512], hexes)
+        ok &= check("refs ref_space[256]", a64_rodata[512:768], spaces)
+        x86_rodata = elf_rodata(x86objdir / "refs.o")
+        ok &= check("refs .rodata x86-64", x86_rodata[:768],
+                    disp + hexes + spaces)
+
+        # --- объектная модель: строки типов и hex-цифры ---
+        expected = x86_objmodel_rodata(x86dir / "src" / "objmodel.asm")
+        if len(expected) != 37:
+            raise SystemExit("objmodel.asm: разобрано %d байт вместо 37"
+                             % len(expected))
+        a64_rodata = dump_rodata(args.objcopy, objdir / "objmodel.o", workdir)
+        ok &= check("objmodel .rodata", a64_rodata[:len(expected)], expected)
+        x86_rodata = elf_rodata(x86objdir / "objmodel.o")
+        ok &= check("objmodel .rodata x86-64", x86_rodata[:len(expected)],
+                    expected)
+
+        # --- пак: константы формата ---
+        expected_words = x86_pack_constants(x86dir / "src" / "pack.asm")
+        a64_rodata = dump_rodata(args.objcopy, objdir / "pack.o", workdir)
+        words_pack = [
+            int.from_bytes(a64_rodata[4 * index:4 * index + 4], "little")
+            for index in range(len(expected_words))
+        ]
+        ok &= check("pack константы", words_pack, expected_words)
     if not ok:
         print("check-tables: FAIL")
         return 1

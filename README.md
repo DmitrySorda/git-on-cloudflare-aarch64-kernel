@@ -27,13 +27,21 @@
 | huff (7а) | `src/huff.S` | `huff_lengths`, `huff_pick_min`, `huff_codes` | 48 |
 | deflate (7б) | `src/deflate.S` | `deflate_fixed`, `deflate_dyn`, `deflate_dyn_lim`, `deflate_multi`, `put_bits`, `put_huff`, `put_literal`, `put_match`, `lz_tokenize`, `lz_token_body`, `count_tokens`, `build_clc`, `cost_fixed`, `cost_dynamic`, `emit_block`, `emit_dynamic`, `chain_*`, `hash_at` | 264 |
 | inflate (7б) | `src/inflate.S` | `inflate`, `inflate_lim`, `get_bits`, `huff_decode`, `inf_fixed_tables`, `inf_dynamic_tables`, `inf_stored`, `inf_copy_match`, `inf_fast_build`, `inf_fast_decode`, `inf_peek`, `inf_skip` | 615 |
+| pack (8) | `src/pack.S` | `pack_header`, `pack_obj_header`, `pack_entry`, `pack_entry_delta`, `pack_trailer`, `pack_consts` | 71 |
+| objmodel (8) | `src/objmodel.S` | `obj_parse_header`, `obj_header_encode`, `sha_hex_to_bin`, `sha_bin_to_hex`, `commit_next_sha`, `commit_tree_sha` | 113 |
+| refs (9а) | `src/refs.S` | `ref_name_valid`, `ref_parse_loose`, `ref_short_name`, `refs_next_packed`, `refs_find_packed`, `odb_idx_parse_line` | 152 |
+| idxhash (9а) | `src/idxhash.S` | `odb_idx_hash_build`, `odb_idx_hash_find`, `odb_get_hashed`, `idxhash_slot`, `idx_line_end` | 80 |
 
 Модуль 7 (huff + deflate + inflate) перенесён целиком: сжатие и разжатие
-zlib-потоков на одних и тех же входах дают с x86-64 ядром одинаковые байты
-(дифференциал 2 023 047 байт).
+zlib-потоков на одних и тех же входах дают с x86-64 ядром одинаковые байты.
+Модули 8 и 9а (pack, objmodel, refs, idxhash) перенесены в партии 5:
+дифференциал с x86-64 ядром — 2 038 254 байта, меряются ещё и собранные паком
+байты (их принимает `git index-pack`), правила имён (их принимает
+`git check-ref-format`) и настоящие packed-refs из `git pack-refs`.
 
 Отчёты по партиям: `build/port-batch3-progress.md` (модули 6 и 7а),
-`build/port-batch4-progress.md` (модуль 7б: deflate и inflate).
+`build/port-batch4-progress.md` (модуль 7б: deflate и inflate),
+`build/port-batch5-progress.md` (модули 8 и 9а: pack, objmodel, refs, idxhash).
 
 ## Быстрый старт
 

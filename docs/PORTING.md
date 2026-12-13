@@ -100,6 +100,29 @@
   `inf_cl_order` с x86-64 ядром. Подробный отчёт —
   `build/port-batch4-progress.md`.
 
+- Партия 5 (2026-12-13): модули 8 и 9а. `src/pack.S` — заголовок пака,
+  varint-заголовок записи, запись объекта и OFS-дельты, трейлер SHA-1
+  (`pack_header`/`pack_obj_header`/`pack_entry`/`pack_entry_delta`/
+  `pack_trailer`); `src/objmodel.S` — разбор и сборка заголовков объектов,
+  hex <-> двоичный SHA, поля коммита (`obj_parse_header`, `obj_header_encode`,
+  `sha_hex_to_bin`, `sha_bin_to_hex`, `commit_next_sha`, `commit_tree_sha`);
+  `src/refs.S` — правила имён `check_refname_format`, свободный файл ссылки,
+  последний компонент имени, перечисление и двоичный поиск в packed-refs,
+  строка objects.idx; `src/idxhash.S` — хеш-таблица строк индекса, поиск по
+  ней и чтение тела через callback. Харнессы: pack 71 случай, objmodel 113,
+  refs 152, idxhash 80 (всего 416 новых). Эталоны — python-модели с проверкой
+  настоящим git: `git index-pack`/`git verify-pack` принимают собранные нами
+  паки (и недельтовые, и OFS-дельту — SHA итогового объекта сверен),
+  `git check-ref-format` подтверждает все 49 случаев правил имён,
+  `git for-each-ref` сверяет перечисление настоящего packed-refs (вместе с
+  peeled-строкой аннотированного тега), `git cat-file` — разбор коммитов
+  (дерево и родители, включая слияние с двумя родителями). `make test` —
+  14 модулей PASS; `check-tables` дополнительно сверяет 768 байт таблиц
+  `ref_disp`/`ref_hex`/`ref_space`, 37 байт `.rodata` объектной модели и
+  5 констант формата пака с x86-64 ядром (и по тексту источников, и побайтово
+  с собранным объектом); дифференциал вырос до **2 038 254 байт** и совпал
+  байт в байт. Подробный отчёт — `build/port-batch5-progress.md`.
+
 ## 7. Прогон на реальном Android-устройстве (2026-12-13)
 
 Устройство: **HRY-LX1 (Huawei P10 Lite), Android 10, ABI arm64-v8a**, `uname -m` = aarch64.

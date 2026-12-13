@@ -1207,50 +1207,10 @@ _start:
     b       .Ld_ixl
 .Ld_ixl_done:
 
-    // --- idxhash_slot: 8 байт гнезда ---
-    adrp    x20, ix_slot_tab
-    add     x20, x20, :lo12:ix_slot_tab
-    adrp    x21, ix_slot_count
-    add     x21, x21, :lo12:ix_slot_count
-    ldr     x21, [x21]
-    mov     x22, #0
-.Ld_ihs:
-    cmp     x22, x21
-    b.hs    .Ld_ihs_done
-    mov     x9, #24
-    mul     x23, x22, x9
-    add     x23, x20, x23
-    ldr     x0, [x23, #0]
-    bl      idxhash_slot
-    str     x0, [x19], #8
-    add     x22, x22, #1
-    b       .Ld_ihs
-.Ld_ihs_done:
-
-    // --- idx_line_end: 8 байт смещения начала следующей строки ---
-    adrp    x20, ix_line_tab
-    add     x20, x20, :lo12:ix_line_tab
-    adrp    x21, ix_line_count
-    add     x21, x21, :lo12:ix_line_count
-    ldr     x21, [x21]
-    mov     x22, #0
-.Ld_ile:
-    cmp     x22, x21
-    b.hs    .Ld_ile_done
-    lsl     x23, x22, #5
-    add     x23, x20, x23
-    ldr     x25, [x23, #0]           // данные
-    ldr     x9, [x23, #8]
-    add     x1, x25, x9              // конец данных
-    ldr     x9, [x23, #16]
-    add     x0, x25, x9              // начало строки
-    bl      idx_line_end
-    sub     x0, x0, x25
-    str     x0, [x19], #8
-    add     x22, x22, #1
-    b       .Ld_ile
-.Ld_ile_done:
-
+    // idxhash_slot и idx_line_end в x86-64 ядре НЕ экспортированы (внутренние
+    // помощники модуля idxhash), поэтому дифференциал сравнивает их только
+    // косвенно — через odb_idx_hash_build/find ниже; прямые сверки по байтам
+    // для них делает tests/harness_idxhash.S против модели.
     // --- сборка таблицы, поиск и чтение: фикстуры .idx ---
     adrp    x20, ix_fix_tab
     add     x20, x20, :lo12:ix_fix_tab

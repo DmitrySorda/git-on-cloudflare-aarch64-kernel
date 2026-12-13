@@ -150,4 +150,14 @@ pack_trailer:
     ret
 pack_trailer_end:
 
+// Константы формата пака для make check-tables: в x86-64 ядре они зашиты в
+// код, здесь выписаны таблицей, чтобы сверять их побайтово.
+//   'PACK' как dword little-endian, версия 2 (0x02000000), длина заголовка
+//   пака 12, сдвиг типа в заголовке записи 4, тип записи OFS_DELTA 6.
+    .section .rodata
+    .align 4
+    .global pack_consts
+pack_consts:
+    .word 0x4B434150, 0x02000000, 12, 4, 6
+
     .section .note.GNU-stack,"",%progbits

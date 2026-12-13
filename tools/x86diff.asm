@@ -39,6 +39,14 @@ codes_buf:  resb 2048
 blcount_buf: resb 256
 defl_buf:   resb 200000          ; вывод дефлейта (2*len+запас для 65536)
 inf_buf:    resb 200000          ; вывод инфлейта (вход до 65536 + запас)
+buf_req:    resb 72                ; запросы refs_find_packed / idxhash
+buf_res:    resb 24                ; результат refs_find_packed
+buf_table:  resb 2048              ; таблица гнёзд (до 2^8 записей по 8 байт)
+buf_dup:    resb 1024              ; буфер тела для odb_get_hashed
+cns_a:      resq 1
+cns_b:      resq 1
+cns_c:      resq 1
+cns_d:      resq 1
 
 section .rodata
 str_abc:  db "abc"
@@ -682,6 +690,628 @@ _start:
     jmp     .d_inf
 .d_inf_done:
 
+
+    ; Callback чтения тела для odb_get_hashed: rdi = контекст (тело),
+    ; rsi = смещение, rdx = буфер, rcx = длина -> rax = сколько прочитано.
+    ; Стоит перед первым использованием, чтобы ссылка была назад; прыжок
+    ; через него обязателен — иначе поток исполнения провалится внутрь.
+    jmp     .d_pk_start
+.d_cb_copy:
+    mov     rax, rcx
+    xor     r8, r8
+.d_cb_loop:
+    cmp     r8, rcx
+    jae     .d_cb_done
+    lea     r9, [rsi + r8]
+    mov     r10b, [rdi + r9]
+    mov     [rdx + r8], r10b
+    inc     r8
+    jmp     .d_cb_loop
+.d_cb_done:
+    ret
+.d_pk_start:
+
+    ; ===== партия 5: pack, objmodel, refs, idxhash =====
+    ; Раскладка совпадает с tools/a64diff.S: на каждый случай 8 байт кода
+    ; возврата и следом ровно столько байт, сколько функция записала.
+    extern pack_header
+    extern pack_obj_header
+    extern pack_entry
+    extern pack_entry_delta
+    extern pack_trailer
+    extern obj_parse_header
+    extern obj_header_encode
+    extern sha_hex_to_bin
+    extern sha_bin_to_hex
+    extern commit_next_sha
+    extern commit_tree_sha
+    extern ref_name_valid
+    extern ref_parse_loose
+    extern ref_short_name
+    extern refs_next_packed
+    extern refs_find_packed
+    extern odb_idx_parse_line
+    extern idxhash_slot
+    extern idx_line_end
+    extern odb_idx_hash_build
+    extern odb_idx_hash_find
+    extern odb_get_hashed
+
+    ; --- pack_header: 8 байт кода и 12 байт заголовка ---
+    lea     rbx, [pack_hdr_tab]
+    mov     r13, [pack_hdr_count]
+    xor     rbp, rbp
+.d_pkh:
+    cmp     rbp, r13
+    jae     .d_pkh_done
+    imul    r14, rbp, 24
+    add     r14, rbx
+    mov     edi, [r14]
+    lea     rsi, [buf_tmp]
+    call    pack_header
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, 12
+    call    .copy_out
+    inc     rbp
+    jmp     .d_pkh
+.d_pkh_done:
+
+    ; --- pack_obj_header: 8 байт кода и байты заголовка ---
+    lea     rbx, [pack_oh_tab]
+    mov     r13, [pack_oh_count]
+    xor     rbp, rbp
+.d_poh:
+    cmp     rbp, r13
+    jae     .d_poh_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     edi, [r14]
+    mov     esi, [r14 + 8]
+    lea     rdx, [buf_tmp]
+    call    pack_obj_header
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_poh
+.d_poh_done:
+
+    ; --- pack_entry: 8 байт кода и байты записи ---
+    lea     rbx, [pack_entry_tab]
+    mov     r13, [pack_entry_count]
+    xor     rbp, rbp
+.d_pke:
+    cmp     rbp, r13
+    jae     .d_pke_done
+    imul    r14, rbp, 48
+    add     r14, rbx
+    mov     edi, [r14]
+    mov     esi, [r14 + 8]
+    mov     rdx, [r14 + 16]
+    lea     rcx, [buf_tmp]
+    call    pack_entry
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_pke
+.d_pke_done:
+
+    ; --- pack_entry_delta: 8 байт кода и байты записи ---
+    lea     rbx, [pack_delta_tab]
+    mov     r13, [pack_delta_count]
+    xor     rbp, rbp
+.d_pkd:
+    cmp     rbp, r13
+    jae     .d_pkd_done
+    imul    r14, rbp, 48
+    add     r14, rbx
+    mov     edi, [r14]
+    mov     esi, [r14 + 8]
+    mov     rdx, [r14 + 16]
+    lea     rcx, [buf_tmp]
+    call    pack_entry_delta
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_pkd
+.d_pkd_done:
+
+    ; --- pack_trailer: 8 байт кода и 20 байт SHA-1 ---
+    lea     rbx, [pack_trailer_tab]
+    mov     r13, [pack_trailer_count]
+    xor     rbp, rbp
+.d_pkt:
+    cmp     rbp, r13
+    jae     .d_pkt_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    lea     rdx, [buf_tmp]
+    call    pack_trailer
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, 20
+    call    .copy_out
+    inc     rbp
+    jmp     .d_pkt
+.d_pkt_done:
+
+    ; --- obj_parse_header: 8 байт типа и 8 байт смещения тела ---
+    lea     rbx, [om_parse_tab]
+    mov     r13, [om_parse_count]
+    xor     rbp, rbp
+.d_oph:
+    cmp     rbp, r13
+    jae     .d_oph_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    call    obj_parse_header
+    mov     [r12], rax
+    mov     [r12 + 8], rdx
+    add     r12, 16
+    inc     rbp
+    jmp     .d_oph
+.d_oph_done:
+
+    ; --- obj_header_encode: 8 байт кода и байты заголовка ---
+    lea     rbx, [om_encode_tab]
+    mov     r13, [om_encode_count]
+    xor     rbp, rbp
+.d_ohe:
+    cmp     rbp, r13
+    jae     .d_ohe_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     edi, [r14]
+    mov     esi, [r14 + 8]
+    lea     rdx, [buf_tmp]
+    call    obj_header_encode
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_ohe
+.d_ohe_done:
+
+    ; --- sha_hex_to_bin: 8 байт кода и 20 байт буфера ---
+    lea     rbx, [om_h2b_tab]
+    mov     r13, [om_h2b_count]
+    xor     rbp, rbp
+.d_h2b:
+    cmp     rbp, r13
+    jae     .d_h2b_done
+    imul    r14, rbp, 24
+    add     r14, rbx
+    xor     eax, eax
+    mov     [buf_tmp], rax
+    mov     [buf_tmp + 8], rax
+    mov     [buf_tmp + 16], eax
+    mov     rdi, [r14]
+    lea     rsi, [buf_tmp]
+    call    sha_hex_to_bin
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, 20
+    call    .copy_out
+    inc     rbp
+    jmp     .d_h2b
+.d_h2b_done:
+
+    ; --- sha_bin_to_hex: 8 байт кода и 40 байт буфера ---
+    lea     rbx, [om_b2h_tab]
+    mov     r13, [om_b2h_count]
+    xor     rbp, rbp
+.d_b2h:
+    cmp     rbp, r13
+    jae     .d_b2h_done
+    imul    r14, rbp, 16
+    add     r14, rbx
+    mov     rdi, [r14]
+    lea     rsi, [buf_tmp]
+    call    sha_bin_to_hex
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, 40
+    call    .copy_out
+    inc     rbp
+    jmp     .d_b2h
+.d_b2h_done:
+
+    ; --- commit_next_sha: флаг, тип и 40 hex, затем курсор-ограничитель ---
+    lea     rbx, [om_cns_tab]
+    mov     r13, [om_cns_count]
+    xor     rbp, rbp
+.d_cns_body:
+    cmp     rbp, r13
+    jae     .d_cns_done
+    imul    r14, rbp, 40
+    add     r14, rbx
+    xor     r15, r15
+.d_cns_field:
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    mov     rdx, r15
+    call    commit_next_sha
+    test    rax, rax
+    jz      .d_cns_end
+    mov     r15, rdx
+    mov     qword [r12], 1
+    add     r12, 8
+    mov     [r12], r8
+    add     r12, 8
+    mov     rsi, rax
+    mov     rcx, 40
+    call    .copy_out
+    jmp     .d_cns_field
+.d_cns_end:
+    mov     qword [r12], 0
+    add     r12, 8
+    mov     [r12], rdx
+    add     r12, 8
+    inc     rbp
+    jmp     .d_cns_body
+.d_cns_done:
+
+    ; --- commit_tree_sha: 8 байт кода и 20 байт буфера ---
+    lea     rbx, [om_cts_tab]
+    mov     r13, [om_cts_count]
+    xor     rbp, rbp
+.d_cts:
+    cmp     rbp, r13
+    jae     .d_cts_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    xor     eax, eax
+    mov     [buf_tmp], rax
+    mov     [buf_tmp + 8], rax
+    mov     [buf_tmp + 16], eax
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    lea     rdx, [buf_tmp]
+    call    commit_tree_sha
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, 20
+    call    .copy_out
+    inc     rbp
+    jmp     .d_cts
+.d_cts_done:
+
+    ; --- ref_name_valid: 8 байт ответа ---
+    lea     rbx, [rf_nv_tab]
+    mov     r13, [rf_nv_count]
+    xor     rbp, rbp
+.d_rnv:
+    cmp     rbp, r13
+    jae     .d_rnv_done
+    imul    r14, rbp, 24
+    add     r14, rbx
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    call    ref_name_valid
+    mov     [r12], rax
+    add     r12, 8
+    inc     rbp
+    jmp     .d_rnv
+.d_rnv_done:
+
+    ; --- ref_parse_loose: 8 байт кода, затем значение ---
+    lea     rbx, [rf_pl_tab]
+    mov     r13, [rf_pl_count]
+    xor     rbp, rbp
+.d_rpl:
+    cmp     rbp, r13
+    jae     .d_rpl_done
+    imul    r14, rbp, 40
+    add     r14, rbx
+    xor     eax, eax
+    mov     [buf_tmp], rax
+    mov     [buf_tmp + 8], rax
+    mov     [buf_tmp + 16], eax
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    lea     rdx, [buf_tmp]
+    call    ref_parse_loose
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    jz      .d_rpl_next
+    cmp     rax, 1
+    jne     .d_rpl_sym
+    lea     rsi, [buf_tmp]
+    mov     rcx, 20
+    call    .copy_out
+    jmp     .d_rpl_next
+.d_rpl_sym:
+    mov     rsi, rcx
+    mov     rcx, r8
+    call    .copy_out
+.d_rpl_next:
+    inc     rbp
+    jmp     .d_rpl
+.d_rpl_done:
+
+    ; --- ref_short_name: 8 байт флага, смещение и длина компонента ---
+    lea     rbx, [rf_sn_tab]
+    mov     r13, [rf_sn_count]
+    xor     rbp, rbp
+.d_rsn:
+    cmp     rbp, r13
+    jae     .d_rsn_done
+    imul    r14, rbp, 40
+    add     r14, rbx
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    call    ref_short_name
+    test    rax, rax
+    jz      .d_rsn_none
+    sub     rax, [r14]
+    mov     [r12], rax
+    mov     [r12 + 8], rdx
+    add     r12, 16
+    jmp     .d_rsn_next
+.d_rsn_none:
+    mov     qword [r12], 0
+    mov     qword [r12 + 8], 0
+    add     r12, 16
+.d_rsn_next:
+    inc     rbp
+    jmp     .d_rsn
+.d_rsn_done:
+
+    ; --- refs_next_packed: флаг, смещение hex, смещение имени, длина ---
+    lea     rbx, [rf_np_tab]
+    mov     r13, [rf_np_count]
+    xor     rbp, rbp
+.d_rnp_body:
+    cmp     rbp, r13
+    jae     .d_rnp_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     r15, [r14]
+    xor     r10, r10
+.d_rnp_rec:
+    mov     rdi, r15
+    mov     rsi, [r14 + 8]
+    mov     rdx, r10
+    call    refs_next_packed
+    test    rax, rax
+    jz      .d_rnp_end
+    mov     r10, rdx
+    mov     qword [r12], 1
+    add     r12, 8
+    mov     rcx, rax
+    sub     rcx, r15
+    mov     [r12], rcx
+    add     r12, 8
+    mov     rcx, r8
+    sub     rcx, r15
+    mov     [r12], rcx
+    add     r12, 8
+    mov     [r12], r9
+    add     r12, 8
+    jmp     .d_rnp_rec
+.d_rnp_end:
+    mov     qword [r12], 0
+    add     r12, 8
+    inc     rbp
+    jmp     .d_rnp_body
+.d_rnp_done:
+
+    ; --- refs_find_packed: 8 байт кода, при находке три поля результата ---
+    lea     rbx, [rf_find_tab]
+    mov     r13, [rf_find_count]
+    xor     rbp, rbp
+.d_rfp:
+    cmp     rbp, r13
+    jae     .d_rfp_done
+    imul    r14, rbp, 64
+    add     r14, rbx
+    mov     rax, [r14]
+    mov     [buf_req], rax
+    mov     rax, [r14 + 8]
+    mov     [buf_req + 8], rax
+    mov     rax, [r14 + 16]
+    mov     [buf_req + 16], rax
+    mov     rax, [r14 + 24]
+    mov     [buf_req + 24], rax
+    lea     rax, [buf_res]
+    mov     [buf_req + 32], rax
+    lea     rdi, [buf_req]
+    call    refs_find_packed
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_rfp_next
+    mov     rcx, [r14]
+    mov     rax, [buf_res]
+    sub     rax, rcx
+    mov     [r12], rax
+    add     r12, 8
+    mov     rax, [buf_res + 8]
+    sub     rax, rcx
+    mov     [r12], rax
+    add     r12, 8
+    mov     rax, [buf_res + 16]
+    mov     [r12], rax
+    add     r12, 8
+.d_rfp_next:
+    inc     rbp
+    jmp     .d_rfp
+.d_rfp_done:
+
+    ; --- odb_idx_parse_line: флаг, тип, смещение, размер ---
+    lea     rbx, [rf_idx_tab]
+    mov     r13, [rf_idx_count]
+    xor     rbp, rbp
+.d_ixl:
+    cmp     rbp, r13
+    jae     .d_ixl_done
+    imul    r14, rbp, 48
+    add     r14, rbx
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    add     rsi, rdi
+    call    odb_idx_parse_line
+    test    rax, rax
+    jz      .d_ixl_none
+    mov     qword [r12], 1
+    add     r12, 8
+    mov     [r12], rdx
+    mov     [r12 + 8], rcx
+    mov     [r12 + 16], r8
+    add     r12, 24
+    jmp     .d_ixl_next
+.d_ixl_none:
+    mov     qword [r12], 0
+    add     r12, 8
+.d_ixl_next:
+    inc     rbp
+    jmp     .d_ixl
+.d_ixl_done:
+
+    ; idxhash_slot и idx_line_end в этом ядре не экспортированы (внутренние
+    ; помощники src/idxhash.asm), поэтому здесь их нет: прямой байтовой сверки
+    ; для них не бывает, а через odb_idx_hash_build/find они проверяются ниже.
+    ; --- сборка таблицы, поиск и чтение: фикстуры .idx ---
+    lea     rbx, [ix_fix_tab]
+    mov     r13, [ix_fix_count]
+    xor     rbp, rbp
+.d_ixf:
+    cmp     rbp, r13
+    jae     .d_ixf_done
+    imul    r14, rbp, 88
+    add     r14, rbx
+    mov     rax, [r14]
+    mov     [buf_req], rax
+    mov     rax, [r14 + 8]
+    mov     [buf_req + 8], rax
+    lea     rax, [buf_table]
+    mov     [buf_req + 16], rax
+    mov     rax, [r14 + 32]
+    mov     [buf_req + 24], rax
+    lea     rdi, [buf_req]
+    call    odb_idx_hash_build
+    mov     [r12], rax
+    add     r12, 8
+    mov     ecx, [r14 + 32]
+    mov     rax, 1
+    shl     rax, cl
+    shl     rax, 3
+    lea     rsi, [buf_table]
+    mov     rcx, rax
+    call    .copy_out
+    cmp     qword [r14 + 40], 0
+    jl      .d_ixf_next
+
+    ; поиск по таблице
+    mov     rcx, [r14 + 56]
+    mov     [cns_a], rcx             ; число запросов поиска
+    mov     rax, [r14 + 48]
+    mov     [cns_b], rax             ; их таблица
+    mov     qword [cns_c], 0
+.d_ixf_find:
+    mov     rax, [cns_c]
+    cmp     rax, [cns_a]
+    jae     .d_ixf_find_done
+    imul    rax, rax, 48
+    add     rax, [cns_b]
+    mov     [cns_d], rax
+    mov     rcx, [r14 + 16]
+    mov     [buf_req], rcx
+    mov     rcx, [r14 + 24]
+    mov     [buf_req + 8], rcx
+    lea     rcx, [buf_table]
+    mov     [buf_req + 16], rcx
+    mov     rcx, [r14 + 32]
+    mov     [buf_req + 24], rcx
+    mov     r9, [cns_d]
+    mov     rcx, [r9]
+    mov     [buf_req + 32], rcx
+    lea     rdi, [buf_req]
+    call    odb_idx_hash_find
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 1
+    jne     .d_ixf_find_next
+    mov     [r12], rdx
+    mov     [r12 + 8], rcx
+    mov     [r12 + 16], r8
+    add     r12, 24
+.d_ixf_find_next:
+    inc     qword [cns_c]
+    jmp     .d_ixf_find
+.d_ixf_find_done:
+
+    ; чтение объекта через таблицу
+    mov     rcx, [r14 + 72]
+    mov     [cns_a], rcx             ; число запросов чтения
+    mov     rax, [r14 + 64]
+    mov     [cns_b], rax             ; их таблица
+    mov     qword [cns_c], 0
+.d_ixf_get:
+    mov     rax, [cns_c]
+    cmp     rax, [cns_a]
+    jae     .d_ixf_get_done
+    imul    rax, rax, 48
+    add     rax, [cns_b]
+    mov     [cns_d], rax
+    mov     rcx, [r14 + 16]
+    mov     [buf_req], rcx
+    mov     rcx, [r14 + 24]
+    mov     [buf_req + 8], rcx
+    mov     r9, [cns_d]
+    mov     rcx, [r9]
+    mov     [buf_req + 16], rcx
+    lea     rcx, [.d_cb_copy]
+    mov     [buf_req + 24], rcx
+    mov     rcx, [r14 + 80]
+    mov     [buf_req + 32], rcx
+    lea     rcx, [buf_dup]
+    mov     [buf_req + 40], rcx
+    mov     rcx, [r9 + 16]
+    mov     [buf_req + 48], rcx
+    lea     rcx, [buf_table]
+    mov     [buf_req + 56], rcx
+    mov     rcx, [r14 + 32]
+    mov     [buf_req + 64], rcx
+    lea     rdi, [buf_req]
+    call    odb_get_hashed
+    mov     [r12], rax
+    add     r12, 8
+    test    rax, rax
+    jle     .d_ixf_get_next
+    mov     rcx, rax
+    lea     rsi, [buf_dup]
+    call    .copy_out
+.d_ixf_get_next:
+    inc     qword [cns_c]
+    jmp     .d_ixf_get
+.d_ixf_get_done:
+.d_ixf_next:
+    inc     rbp
+    jmp     .d_ixf
+.d_ixf_done:
+
     ; записать поток результатов и выйти
     lea     rsi, [buf_out]
     mov     rdx, r12
@@ -749,3 +1379,7 @@ section .note.GNU-stack noalloc noexec nowrite progbits
 %include "build/vectors_ofsdelta_nasm.inc"
 %include "build/vectors_delta_nasm.inc"
 %include "build/vectors_huff_nasm.inc"
+%include "build/vectors_pack_nasm.inc"
+%include "build/vectors_objmodel_nasm.inc"
+%include "build/vectors_refs_nasm.inc"
+%include "build/vectors_idxhash_nasm.inc"
