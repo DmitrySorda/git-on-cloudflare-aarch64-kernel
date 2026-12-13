@@ -307,7 +307,7 @@ ref_short_name:
     mov     x1, #0
 .Lrsn_ret:
     ldp     x19, x20, [sp, #16]
-    ldp     x29, x30, [sp], #16
+    ldp     x29, x30, [sp], #32      // кадр 32 байта: снимать столько же
     ret
 ref_short_name_end:
 

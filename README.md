@@ -35,6 +35,7 @@
 | odb (9б) | `src/odb.S` | `tree_next_entry`, `tree_find_entry`, `tag_field`, `tag_target`, `odb_idx_find`, `odb_gitidx_find`, `odb_gitidx_prefix_range`, `odb_shortest_unique`, `odb_find_prefix`, `odb_prefix_candidates`, `odb_shortest_prefix`, `odb_resolve_deref` | 349 |
 | odbio (9б) | `src/odbio.S` | `odb_open`, `odb_get`, `odb_put`, `object_sha` | 131 |
 | history (9б) | `src/history.S` | `commit_next_parent`, `commit_committer_time`, `ident_time`, `ident_calendar`, `hist_seen`, `hist_pq_push`, `hist_pq_pop`, `ic_weekdays`, `ic_months` | 456 |
+| capi (10) | `src/capi.S` | 21 обёртка `*_s` со структурным выходом (`odb_idx_find_s`, `tree_next_entry_s`, `ref_parse_loose_s`, `inflate_lim_s`, `obj_parse_header_s`, `odb_gitidx_find_s`, `pack_*_s`, `inflate_head_s`, `delta_varint_s` и др.) | 188 (C-тест `tests/capi.c`) |
 
 Модуль 7 (huff + deflate + inflate) перенесён целиком: сжатие и разжатие
 zlib-потоков на одних и тех же входах дают с x86-64 ядром одинаковые байты.
@@ -48,17 +49,37 @@ packed-refs (`git pack-refs`), разбор настоящего пака (`git 
 (`git rev-parse --disambiguate`), короткие SHA (`rev-parse --short`) и обход
 истории (`git rev-list`, `rev-list --no-merges`).
 
+Партия 7 (модуль 10, финальная по ядру): `src/capi.S` — все 21 обёртка
+`*_s` из `src/capi.asm` основного проекта (структуры запроса/результата,
+коды возврата и порядок полей — те же, ABI — AAPCS64), плюс сборка самого
+драйвера `minigit/minigit.c` под aarch64 **без правок драйвера**
+(`make driver`, статически, запуск под `qemu-aarch64`), интеграционный стенд
+`scripts/integration.sh` (драйвер против настоящего git: чтение, полный цикл
+записи в `.git`, `fast-import`, `remote/bundle/fetch/push/gc` — 100 сверок,
+`git fsck --strict` чист) и сборка под Android через NDK
+(`scripts/android-build.sh`) с прогоном на телефоне (HRY-LX1, Android 10:
+17 сверок, вывод и коды как у git).
+
 Отчёты по партиям: `build/port-batch3-progress.md` (модули 6 и 7а),
 `build/port-batch4-progress.md` (модуль 7б: deflate и inflate),
 `build/port-batch5-progress.md` (модули 8 и 9а: pack, objmodel, refs, idxhash),
-`build/port-batch6-progress.md` (модуль 9б: packread, odb, odbio, history).
+`build/port-batch6-progress.md` (модуль 9б: packread, odb, odbio, history),
+`build/port-batch7-progress.md` (модуль 10: capi, драйвер, стенд, Android).
 
 ## Быстрый старт
 
-    scripts/bootstrap.sh   # качает qemu-user и binutils-aarch64 (без root)
-    make test              # векторы + сборка + прогон всех харнессов под qemu
-    make check-tables      # таблицы/константы против x86-64 ядра (побайтово)
-    make diff-x86          # x86-64 и AArch64 ядра на одних входах, байт в байт
-    make                   # всё перечисленное подряд
+    scripts/bootstrap.sh          # качает qemu-user и binutils-aarch64 (без root)
+    scripts/bootstrap-driver.sh   # + кросс-gcc и libc для сборки драйвера
+    make test                     # векторы + сборка + прогон 18 харнессов под qemu
+    make check-tables             # таблицы/константы против x86-64 ядра (побайтово)
+    make diff-x86                 # x86-64 и AArch64 ядра на одних входах, байт в байт
+    make check-frames             # баланс кадра стека в src/*.S
+    make test-capi                # C-тест всех 21 обёрток capi (188 случаев)
+    make driver                   # minigit под aarch64 (без правок драйвера)
+    make integration              # стенд: драйвер против настоящего git (под qemu)
+    make android                  # minigit для Android через NDK
+    make android-test             # + прогон на подключённом телефоне (adb)
+    make batch7                   # всё перечисленное подряд
+    make                          # test + check-tables + diff-x86
 
 План порта и порядок модулей — `docs/PORTING.md`.

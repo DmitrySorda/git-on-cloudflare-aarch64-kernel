@@ -10,6 +10,16 @@ LD      := $(TC)/aarch64-linux-gnu-ld
 OBJCOPY := $(TC)/aarch64-linux-gnu-objcopy
 NM      := $(TC)/aarch64-linux-gnu-nm
 QEMU    := $(TC)/qemu-aarch64
+# Кросс-компилятор C для сборки самого драйвера (партия 7). Появляется из
+# scripts/bootstrap-driver.sh (gcc-15-aarch64-linux-gnu + libc6-dev-arm64-cross
+# из тех же .deb, что и binutils); имя с версией, симлинк без версии.
+CC_A64  := $(TC)/aarch64-linux-gnu-gcc
+# Те же флаги, что у x86-64 сборки драйвера в основном проекте (Makefile:
+# CFLAGS = -O2 -fno-stack-protector -fno-pie -no-pie -Wall -Wextra), плюс
+# -static: под qemu-aarch64 (user-mode) не нужен sysroot и ld.so хоста.
+CFLAGS_A64 ?= -O2 -fno-stack-protector -fno-pie -no-pie -Wall -Wextra -static
+# Драйвер основного проекта читаем оттуда же, откуда векторы (X86DIR).
+MINIGITDIR ?= $(X86DIR)/minigit
 NASM    ?= nasm
 X86LD   ?= ld
 PYTHON  ?= python3
@@ -47,7 +57,8 @@ X86MODULES  := adler32 sha1 sha256 b64 crc32 ofsdelta delta deltaapply huff \
 .SECONDARY: $(MODULE_OBJS) $(HARNESS_OBJS) $(VECINC) $(VENASM) \
             $(BUILD)/a64diff $(BUILD)/a64diff.o
 
-.PHONY: all test vectors check-tables diff-x86 bootstrap clean
+.PHONY: all test vectors check-tables diff-x86 bootstrap clean \
+        driver test-capi check-frames integration android android-test batch7
 
 all: test check-tables diff-x86
 
@@ -194,9 +205,56 @@ diff-x86: $(BUILD)/a64diff $(VECINC) $(VENASM)
 	  cmp -l $(BUILD)/diff_x86.bin $(BUILD)/diff_a64.bin | head -5; exit 1; \
 	fi
 
+# --- партия 7: C-API ядра и сборка драйвера --------------------------------
+# Обёртки со структурным выходом (src/capi.S, перенос src/capi.asm): 21
+# символ *_s. Харнесса у модуля нет — его проверяют C-тест ниже и сам драйвер.
+CAPI    := $(BUILD)/capi.o
+DRIVER  := $(BUILD)/minigit_a64
+
+$(CAPI): src/capi.S | $(BUILD)
+	$(AS) -o $@ $<
+
+# C-тест обёрток: каждая обёртка зовётся из C так же, как её зовёт драйвер
+# (запрос — указатель), поля структуры результата сверяются поштучно.
+$(BUILD)/test_capi: tests/capi.c $(CAPI) $(MODULE_OBJS) | $(BUILD)
+	$(CC_A64) $(CFLAGS_A64) -I $(MINIGITDIR) -o $@ tests/capi.c $(CAPI) $(MODULE_OBJS)
+
+test-capi: $(BUILD)/test_capi
+	@$(QEMU) $(BUILD)/test_capi
+
+# Драйвер основного проекта (minigit/minigit.c + kernel.h) под aarch64 БЕЗ
+# правок: ядро — те же объекты модулей плюс capi.o, ABI — AAPCS64.
+$(DRIVER): $(MINIGITDIR)/minigit.c $(MINIGITDIR)/kernel.h $(MODULE_OBJS) $(CAPI)
+	$(CC_A64) $(CFLAGS_A64) -I $(MINIGITDIR) -o $@ $(MINIGITDIR)/minigit.c \
+	    $(MODULE_OBJS) $(CAPI)
+
+driver: $(DRIVER)
+	@echo "driver: $(DRIVER) — $$(wc -c < $(DRIVER)) байт, AArch64"
+
+# Баланс кадра стека: SP обязан вернуться к исходному значению на каждом ret.
+# Харнессы такую ошибку не видят (значения сходятся, портится стек вызывающего),
+# а C-драйвер на ней падает — поэтому проверка статическая и отдельная.
+check-frames:
+	$(PYTHON) tools/check_frames.py src
+
+# Интеграционный тест «наш aarch64-драйвер против настоящего git» на временных
+# репозиториях (git зовётся только тестом, программа его не зовёт).
+integration: $(DRIVER)
+	scripts/integration.sh $(QEMU) $(DRIVER)
+
+# Android-бинарь через NDK и прогон на подключённом телефоне (adb).
+android:
+	scripts/android-build.sh
+
+android-test:
+	scripts/android-build.sh --device
+
+batch7: test check-tables diff-x86 check-frames test-capi integration
+
 # clean не трогает build/toolchain (иначе снесёт скачанный кросс-инструментарий
 # и его .deb-ы: их повторное получение требует сети).
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/vectors.inc $(BUILD)/vectors_*.inc $(HARNESS) \
 	      $(BUILD)/*.bin $(BUILD)/dbg_* $(BUILD)/x86diff $(BUILD)/a64diff $(BUILD)/*.log
 	rm -rf $(BUILD)/x86 $(BUILD)/*.rodata
+	rm -f $(BUILD)/minigit_a64 $(BUILD)/test_capi
