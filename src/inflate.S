@@ -42,16 +42,21 @@
 // ИЛИ; после просмотра inf_cnt может быть больше 8 (до 16).
 //
 // Отличие от x86-64 (только скорость, не результат): обращение восьми бит в
-// inf_fast_build делается командой rbit, а не таблицей inf_rev8; копирование
-// совпадения и блок BTYPE=00 идут побайтово, а не по 8 байт (в x86-64 там
-// rep movsq и чтение по 8 байт). Байты потока и коды ошибок при этом
-// совпадают с x86-64 ядром — это проверяет make diff-x86.
+// inf_fast_build делается командой rbit, а не таблицей inf_rev8; блок
+// BTYPE=00 копируется по 8 байт и хвостом (в x86-64 там rep movsq + rep
+// movsb). Байты потока и коды ошибок при этом совпадают с x86-64 ядром —
+// это проверяет make diff-x86.
 //
-// Регистры горячего пути символов (x86-64: r8/r9/r10/rbx/rbp):
-//   x23 = аккумулятор бит, x24 = сколько в нём бит, x25 = указатель вывода,
-//   x26 = указатель входа, x27 = конец входа; x19 = начало вывода,
-//   x20/x21/x22 = адреса быстрой таблицы, символов и счётчиков литералов.
-//   Стек: inflate 128 байт, inf_dynamic_tables 48, остальные — точечно.
+// Горячий цикл символов: всё состояние в регистрах, совпадение (добавочные
+// биты длины, код расстояния, добавочные биты расстояния и копирование)
+// разбирается там же, без bl и без похода в .bss (x86-64 ядро делает так же
+// срезом 25а). Раскладка: x19 = начало вывода, x20 = быстрая таблица
+// литералов и длин, x21 = аккумулятор бит, x22 = сколько в нём бит, x23 =
+// указатель вывода, x24 = указатель входа, x25 = конец входа, x26 = предел
+// вывода минус 258, x27 = быстрая таблица расстояний, w28 = символ. Точный
+// путь (.Lif_sym_slow) живёт в .bss и работает прежним кодом.
+//   Стек: inflate 192 байта (в хвосте кадра — адреса таблиц для точного пути
+//   и снимок состояния для отката), inf_dynamic_tables 48, остальные точечно.
 
     .section .rodata
     .align 4
@@ -93,6 +98,7 @@ inf_idx:        .space 17 * 4
 inf_cl_counts:  .space 16 * 4
 inf_cl_sym:     .space 19 * 4
 inf_cl_lens:    .space 19
+inf_fast_ok:    .word 0             // 1 — быстрые таблицы построены
 inf_ncl:        .word 0
 fx_len:         .word 0
 
@@ -177,46 +183,75 @@ get_bits_end:
 // x0/x1 переживают вызов get_bits (сохраняются на стек).
     .global huff_decode
     .global huff_decode_end
+// Регистры: x0 = счётчики, x1 = символы, x9 = аккумулятор, x16 = сколько в
+// нём бит, x19 = указатель входа, x20 = конец входа, x14/x15/x17 = адреса
+// inf_acc, inf_cnt, inf_in, x2 = адрес inf_err.
 huff_decode:
-    stp     x29, x30, [sp, #-16]!   // lr: внутри цикла есть bl get_bits
-    mov     w10, #0                 // код
-    mov     w11, #0                 // первый код этой длины
-    mov     w12, #0                 // индекс в массиве символов
-    mov     w13, #1                 // длина
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    adrp    x14, inf_acc
+    add     x14, x14, :lo12:inf_acc
+    ldr     x9, [x14]                // аккумулятор бит
+    adrp    x15, inf_cnt
+    add     x15, x15, :lo12:inf_cnt
+    ldr     x16, [x15]               // сколько в нём бит
+    adrp    x17, inf_in
+    add     x17, x17, :lo12:inf_in
+    ldr     x19, [x17]               // указатель входа
+    adrp    x20, inf_in_end
+    add     x20, x20, :lo12:inf_in_end
+    ldr     x20, [x20]               // конец входа
+    adrp    x2, inf_err
+    add     x2, x2, :lo12:inf_err
+    mov     w10, #0                  // код
+    mov     w11, #0                  // первый код этой длины
+    mov     w12, #0                  // индекс в массиве символов
+    mov     w13, #1                  // длина
 .Lhd_loop:
-    adrp    x3, inf_err
-    add     x3, x3, :lo12:inf_err
-    ldr     w4, [x3]
+    ldr     w4, [x2]
     cbnz    w4, .Lhd_err
-    stp     x0, x1, [sp, #-16]!
-    mov     w0, #1
-    bl      get_bits
-    mov     w3, w0
-    ldp     x0, x1, [sp], #16
+    // один бит: то же, что get_bits(1), но без вызова
+    cbnz    x16, .Lhd_take
+    cmp     x19, x20                 // бит нет: есть ли байт во входе
+    b.hs    .Lhd_short
+    ldrb    w4, [x19]
+    add     x19, x19, #1
+    mov     x9, x4                   // аккумулятор = прочитанный байт
+    mov     x16, #8
+    b       .Lhd_take
+.Lhd_short:
+    mov     w4, #4                   // вход исчерпан: inf_err = 4
+    str     w4, [x2]
+.Lhd_take:
+    and     w4, w9, #1
+    lsr     x9, x9, #1
+    sub     x16, x16, #1
     lsl     w10, w10, #1
-    orr     w10, w10, w3
-    ldr     w4, [x0, w13, uxtw #2]  // сколько кодов этой длины
-    sub     w3, w10, w11
-    cmp     w3, w4
+    orr     w10, w10, w4
+    ldr     w5, [x0, w13, uxtw #2]   // сколько кодов этой длины
+    sub     w4, w10, w11
+    cmp     w4, w5
     b.lo    .Lhd_found
-    add     w12, w12, w4
-    add     w11, w11, w4
+    add     w12, w12, w5
+    add     w11, w11, w5
     lsl     w11, w11, #1
     add     w13, w13, #1
     cmp     w13, #15
     b.ls    .Lhd_loop
-    adrp    x3, inf_err
-    add     x3, x3, :lo12:inf_err
-    mov     w4, #5
-    str     w4, [x3]
+    mov     w4, #5                   // кода нет: inf_err = 5
+    str     w4, [x2]
 .Lhd_err:
     mov     w0, #0
-    ldp     x29, x30, [sp], #16
-    ret
+    b       .Lhd_ret
 .Lhd_found:
-    add     w3, w12, w3
-    ldr     w0, [x1, w3, uxtw #2]
-    ldp     x29, x30, [sp], #16
+    add     w4, w12, w4
+    ldr     w0, [x1, w4, uxtw #2]
+.Lhd_ret:
+    str     x9, [x14]                // состояние битового входа — обратно в .bss
+    str     x16, [x15]
+    str     x19, [x17]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
     ret
 huff_decode_end:
 
@@ -330,9 +365,10 @@ inf_fast_build:
     mov     x11, #0                 // индекс в массиве символов
     mov     w12, #1                 // длина кода
     mov     x13, x2                 // таблица: обнулить целиком
-    mov     x14, #512
+    movi    v0.4s, #0
+    mov     x14, #64
 .Lfb_zero:
-    str     wzr, [x13], #4
+    stp     q0, q0, [x13], #32       // 8 записей нулём за инструкцию
     subs    x14, x14, #1
     b.ne    .Lfb_zero
 .Lfb_len:
@@ -381,9 +417,10 @@ inf_fast_build:
     ret
 .Lfb_overflow:
     mov     x13, x2                 // записи до места ошибки уже заполнены
-    mov     x14, #512
+    movi    v0.4s, #0
+    mov     x14, #64
 .Lfb_zero2:
-    str     wzr, [x13], #4
+    stp     q0, q0, [x13], #32
     subs    x14, x14, #1
     b.ne    .Lfb_zero2
     mov     w0, #0
@@ -495,9 +532,9 @@ inf_fixed_tables:
     // счётчики длин
     adrp    x3, inf_lit_counts
     add     x3, x3, :lo12:inf_lit_counts
-    mov     x4, #16
+    mov     x4, #4
 .Lft_zero_lit:
-    str     wzr, [x3], #4
+    stp     xzr, xzr, [x3], #16
     subs    x4, x4, #1
     b.ne    .Lft_zero_lit
     adrp    x3, inf_lit_counts
@@ -539,9 +576,9 @@ inf_fixed_tables:
     // расстояния: тридцать кодов по пять бит
     adrp    x3, inf_dist_counts
     add     x3, x3, :lo12:inf_dist_counts
-    mov     x4, #16
+    mov     x4, #4
 .Lft_zero_dist:
-    str     wzr, [x3], #4
+    stp     xzr, xzr, [x3], #16
     subs    x4, x4, #1
     b.ne    .Lft_zero_dist
     adrp    x3, inf_dist_counts
@@ -564,9 +601,9 @@ inf_fixed_tables_end:
 // w3 = число длин. Меняет x0-x17.
 inf_dyn_table:
     mov     x9, x0
-    mov     x4, #16
+    mov     x4, #4
 .Lidtb_zero:
-    str     wzr, [x9], #4
+    stp     xzr, xzr, [x9], #16      // 16 счётчиков парами
     subs    x4, x4, #1
     b.ne    .Lidtb_zero
     mov     w4, #0
@@ -984,7 +1021,7 @@ inf_copy_match_end:
     .global inflate_lim
     .global inflate_lim_end
 inflate_lim:
-    sub     sp, sp, #128
+    sub     sp, sp, #192
     stp     x29, x30, [sp, #16]
     stp     x19, x20, [sp, #32]
     stp     x21, x22, [sp, #48]
@@ -1002,7 +1039,7 @@ inflate_lim_end:
     .global inflate
     .global inflate_end
 inflate:
-    sub     sp, sp, #128
+    sub     sp, sp, #192
     stp     x29, x30, [sp, #16]
     stp     x19, x20, [sp, #32]
     stp     x21, x22, [sp, #48]
@@ -1083,6 +1120,23 @@ inflate_body:
 .Lif_dyn:
     bl      inf_dynamic_tables
 .Lif_tables:
+    // остатка вывода меньше 64 байт: быстрые таблицы не окупаются (обнуление и
+    // раскладка 512 записей дороже, чем разбор десятка символов точным путём)
+    adrp    x9, inf_out_end
+    add     x9, x9, :lo12:inf_out_end
+    ldr     x10, [x9]
+    sub     x10, x10, x19
+    adrp    x9, inf_out
+    add     x9, x9, :lo12:inf_out
+    ldr     x11, [x9]
+    sub     x10, x10, x11
+    cmp     x10, #64
+    b.hs    .Lif_build_tables
+    adrp    x9, inf_fast_ok
+    add     x9, x9, :lo12:inf_fast_ok
+    str     wzr, [x9]
+    b       .Lif_tables_ready
+.Lif_build_tables:
     // быстрые таблицы по тем же счётчикам и символам, что собрали построители
     adrp    x0, inf_lit_counts
     add     x0, x0, :lo12:inf_lit_counts
@@ -1098,89 +1152,318 @@ inflate_body:
     adrp    x2, inf_fast_dist
     add     x2, x2, :lo12:inf_fast_dist
     bl      inf_fast_build
+    // Всё, что нужно горячему циклу, — в регистрах или в кадре: адреса
+    // медленного пути и таблиц добавок лежат в кадре со смещениями 128..184.
+    adrp    x9, inf_lit_sym
+    add     x9, x9, :lo12:inf_lit_sym
+    str     x9, [sp, #128]           // символы литералов (медленный путь)
+    adrp    x9, inf_lit_counts
+    add     x9, x9, :lo12:inf_lit_counts
+    str     x9, [sp, #136]           // счётчики длин литералов
+    adrp    x9, inf_dist_sym
+    add     x9, x9, :lo12:inf_dist_sym
+    str     x9, [sp, #144]
+    adrp    x9, inf_dist_counts
+    add     x9, x9, :lo12:inf_dist_counts
+    str     x9, [sp, #152]
+    adrp    x9, len_extra
+    add     x9, x9, :lo12:len_extra
+    str     x9, [sp, #160]
+    adrp    x9, len_base
+    add     x9, x9, :lo12:len_base
+    str     x9, [sp, #168]
+    adrp    x9, dist_base
+    add     x9, x9, :lo12:dist_base
+    str     x9, [sp, #176]
+    adrp    x9, dist_extra
+    add     x9, x9, :lo12:dist_extra
+    str     x9, [sp, #184]
+    adrp    x9, inf_fast_ok
+    add     x9, x9, :lo12:inf_fast_ok
+    mov     w10, #1
+    str     w10, [x9]
+.Lif_tables_ready:
     adrp    x20, inf_fast_lit
     add     x20, x20, :lo12:inf_fast_lit
-    adrp    x21, inf_lit_sym
-    add     x21, x21, :lo12:inf_lit_sym
-    adrp    x22, inf_lit_counts
-    add     x22, x22, :lo12:inf_lit_counts
+    adrp    x27, inf_fast_dist
+    add     x27, x27, :lo12:inf_fast_dist
+    adrp    x9, inf_out_end
+    add     x9, x9, :lo12:inf_out_end
+    ldr     x26, [x9]                // предел вывода
+
+// --- горячий цикл: всё состояние в регистрах ---
+//   x19 = начало вывода, x20 = быстрая таблица литералов и длин,
+//   x21 = аккумулятор бит, x22 = сколько в нём бит, x23 = указатель вывода,
+//   x24 = указатель входа, x25 = конец входа, x26 = предел вывода,
+//   x27 = быстрая таблица расстояний, w28 = символ.
+//   Совпадение разбирается здесь же (добавочные биты длины, код расстояния,
+//   добавочные биты расстояния, копирование с перекрытием) — без bl и без
+//   похода в .bss. Предел вывода цикл проверяет сам и потому работает и при
+//   вместимости впритык: литерал — до записи, конец совпадения — перед
+//   копированием. Как только быстрый цикл не может гарантировать себе вход
+//   или короткий код, он уходит на точный путь .Lif_sym_slow — там прежний
+//   код, и он даёт те же коды ошибок и те же байты, что раньше.
+//   Инвариант входа: при входе в .Lif_decode в x22 не меньше 32 бит, а во
+//   входе не меньше восьми байт — поэтому дозаправка четырьмя байтами
+//   (в начале символа и в середине совпадения) безопасна.
 .Lif_sym:
     adrp    x9, inf_err
     add     x9, x9, :lo12:inf_err
     ldr     w10, [x9]
     cbnz    w10, .Lif_bad
+    adrp    x9, inf_fast_ok
+    add     x9, x9, :lo12:inf_fast_ok
+    ldr     w10, [x9]
+    cbz     w10, .Lif_sym_slow     // таблицы не строились: точный путь
     adrp    x9, inf_acc
     add     x9, x9, :lo12:inf_acc
-    ldr     x23, [x9]                // битовый аккумулятор, его длина,
+    ldr     x21, [x9]
     adrp    x9, inf_cnt
     add     x9, x9, :lo12:inf_cnt
-    ldr     x24, [x9]                // указатель вывода и указатель входа —
+    ldr     x22, [x9]
     adrp    x9, inf_out
     add     x9, x9, :lo12:inf_out
-    ldr     x25, [x9]                // в регистрах, а не в .bss
+    ldr     x23, [x9]
     adrp    x9, inf_in
     add     x9, x9, :lo12:inf_in
-    ldr     x26, [x9]
+    ldr     x24, [x9]
     adrp    x9, inf_in_end
     add     x9, x9, :lo12:inf_in_end
-    ldr     x27, [x9]
-    b       .Lif_sym_fill
-.Lif_sym_loop:
-    and     x9, x23, #0x1FF
+    ldr     x25, [x9]
+.Lif_loop:
+    cmp     x23, x26                 // под литерал место ещё есть?
+    b.hs    .Lif_sym_slow
+    cmp     x22, #32                 // бит хватает на символ и добавки?
+    b.hs    .Lif_decode
+    sub     x9, x25, x24             // байт во входе
+    cmp     x9, #8
+    b.lo    .Lif_sym_slow
+    ldr     w10, [x24], #4
+    lsl     x10, x10, x22
+    orr     x21, x21, x10
+    add     x22, x22, #32
+.Lif_decode:
+    and     x9, x21, #0x1FF
     ldr     w10, [x20, x9, lsl #2]   // запись таблицы литералов и длин
-    lsr     w11, w10, #16
-    and     w11, w11, #0xFF          // длина кода
+    ubfx    w11, w10, #16, #8        // длина кода
     cbz     w11, .Lif_sym_slow       // код длиннее девяти бит
-    lsr     x23, x23, x11            // код израсходован
-    sub     x24, x24, x11
-    and     w28, w10, #0xFFFF        // символ — младшие 16 бит записи
+    lsr     x21, x21, x11            // код израсходован
+    sub     x22, x22, x11
+    uxth    w28, w10                 // символ — младшие 16 бит записи
     cmp     w28, #256
-    b.hs    .Lif_sym_other
-    adrp    x11, inf_out_end
-    add     x11, x11, :lo12:inf_out_end
-    ldr     x11, [x11]
-    cmp     x25, x11                 // литерал пишется только ниже предела
-    b.hs    .Lif_sym_full
-    strb    w28, [x25]
-    add     x25, x25, #1
-.Lif_sym_fill:
-    cmp     x24, #9
-    b.hs    .Lif_sym_loop
-    sub     x9, x27, x26             // сколько байт входа осталось
-    cmp     x9, #0
-    b.le    .Lif_sym_slow            // вход исчерпан
-    cmp     x9, #4
-    b.lo    .Lif_sym_fill1
-    ldr     w10, [x26]               // четыре байта одним чтением
-    add     x26, x26, #4
-    lsl     x10, x10, x24
-    orr     x23, x23, x10
-    add     x24, x24, #32
-    b       .Lif_sym_loop
-.Lif_sym_fill1:
-    ldrb    w10, [x26]               // у конца входа — по байту
-    add     x26, x26, #1
-    lsl     x10, x10, x24
-    orr     x23, x23, x10
-    add     x24, x24, #8
-    b       .Lif_sym_loop
-.Lif_sym_other:                      // 256 — конец блока, 257..285 — длина
+    b.hs    .Lif_wide
+    strb    w28, [x23], #1           // литерал: место гарантировано
+    b       .Lif_loop
+.Lif_wide:
+    b.eq    .Lif_end_block           // 256 — конец блока
+    cmp     w28, #286
+    b.hs    .Lif_fast_bad            // 286/287 литералом быть не могут
+    b       .Lif_fast_match          // 257..285 — длина совпадения
+.Lif_end_block:
+    // конец блока: состояние в .bss, дальше прежний код
     adrp    x9, inf_acc
     add     x9, x9, :lo12:inf_acc
-    str     x23, [x9]
+    str     x21, [x9]
     adrp    x9, inf_cnt
     add     x9, x9, :lo12:inf_cnt
-    str     x24, [x9]
+    str     x22, [x9]
     adrp    x9, inf_out
     add     x9, x9, :lo12:inf_out
-    str     x25, [x9]
+    str     x23, [x9]
     adrp    x9, inf_in
     add     x9, x9, :lo12:inf_in
-    str     x26, [x9]
-    cmp     w28, #256
-    b.eq    .Lif_next
-    cmp     w28, #286
-    b.hs    .Lif_lit_bad
+    str     x24, [x9]
+    b       .Lif_next
+
+// --- совпадение целиком в горячем цикле ---
+// w28 = 257..285; x16 = длина, x13 = расстояние, x14 = источник.
+// Области чтения и записи не выходят за [inf_out_start, inf_out_end):
+// совпадение не длиннее 258 байт, а цикл пишет только ниже x26.
+// Расстояние дальше начала вывода — та же ошибка 6, что у inf_copy_match.
+.Lif_fast_match:
+    sub     w9, w28, #257
+    ldr     x12, [sp, #160]          // добавочные биты длины
+    ldr     x13, [sp, #168]          // база длины
+    ldrb    w11, [x12, w9, uxtw]
+    ldrh    w12, [x13, w9, uxtw #1]
+    mov     x13, x21
+    lsr     x21, x21, x11
+    sub     x22, x22, x11
+    lsl     x14, x21, x11
+    sub     x13, x13, x14            // добавочные биты
+    add     x16, x12, x13            // длина совпадения
+    cmp     x22, #28                 // хватает на код расстояния и добавку?
+    b.hs    .Lif_fast_dist
+    ldr     w10, [x24], #4           // ещё четыре байта: их гарантирует цикл
+    lsl     x10, x10, x22
+    orr     x21, x21, x10
+    add     x22, x22, #32
+.Lif_fast_dist:
+    and     x9, x21, #0x1FF
+    ldr     w10, [x27, x9, lsl #2]   // запись таблицы расстояний
+    ubfx    w11, w10, #16, #8
+    cbz     w11, .Lif_dc_scan        // код расстояния длиннее девяти бит
+    lsr     x21, x21, x11
+    sub     x22, x22, x11
+    uxth    w17, w10                 // символ расстояния
+.Lif_fast_dist_base:
+    ldr     x12, [sp, #176]          // база расстояния
+    ldr     x13, [sp, #184]          // добавочные биты расстояния
+    ldr     w10, [x12, w17, uxtw #2]
+    ldrb    w11, [x13, w17, uxtw]
+    mov     x13, x21
+    lsr     x21, x21, x11
+    sub     x22, x22, x11
+    lsl     x14, x21, x11
+    sub     x13, x13, x14
+    add     x13, x10, x13            // расстояние
+    add     x9, x23, x16             // совпадение целиком влезает в буфер?
+    cmp     x9, x26
+    b.hi    .Lif_fast_full
+    sub     x14, x23, x13            // источник
+    cmp     x14, x19
+    b.lo    .Lif_fast_far
+    // --- копирование совпадения: 16, 8, затем 4/2/1 байта ---
+    // Перекрытие допустимо только при расстоянии не меньше шага копии: тогда
+    // каждый блок читается из уже записанного раньше (в x86-64 ядре совпадение
+    // при расстоянии >= 8 копируется по 8 байт — семантика та же).
+    cmp     x13, #8
+    b.lo    .Lif_cp_bytes
+    cmp     x16, #8
+    b.lo    .Lif_cp_tail
+    cmp     x13, #16
+    b.lo    .Lif_cp8
+    b       .Lif_cp16
+.Lif_cp16:
+    cmp     x16, #16
+    b.lo    .Lif_cp8
+    ldp     x9, x10, [x14], #16
+    stp     x9, x10, [x23], #16
+    sub     x16, x16, #16
+    b       .Lif_cp16
+.Lif_cp8:
+    cmp     x16, #8
+    b.lo    .Lif_cp_tail
+    ldr     x9, [x14], #8
+    str     x9, [x23], #8
+    sub     x16, x16, #8
+    b       .Lif_cp8
+.Lif_cp_tail:                        // 0..7 байт, расстояние не меньше 8
+    cbz     x16, .Lif_loop
+    tbz     x16, #2, .Lif_cp_t2
+    ldr     w9, [x14], #4
+    str     w9, [x23], #4
+.Lif_cp_t2:
+    tbz     x16, #1, .Lif_cp_t1
+    ldrh    w9, [x14], #2
+    strh    w9, [x23], #2
+.Lif_cp_t1:
+    tbz     x16, #0, .Lif_loop
+    ldrb    w9, [x14], #1
+    strb    w9, [x23], #1
+    b       .Lif_loop
+.Lif_cp_bytes:                       // расстояние меньше 8: побайтово
+    cbz     x16, .Lif_loop
+.Lif_cp_b1:
+    ldrb    w9, [x14], #1
+    strb    w9, [x23], #1
+    subs    x16, x16, #1
+    b.ne    .Lif_cp_b1
+    b       .Lif_loop
+.Lif_dc_scan:
+    // Код расстояния длиннее девяти бит: разбор по счётчикам длин, как в
+    // huff_decode, но биты берутся из регистров (в них не меньше 28 бит, а
+    // вход не может кончиться — за этим следит цикл). Код не нашёлся за
+    // 15 длин — та же ошибка 5, что у huff_decode. x16 (длина совпадения)
+    // здесь не трогается: он нужен копированию.
+    ldr     x15, [sp, #152]          // счётчики длин расстояний
+    ldr     x12, [sp, #144]          // символы расстояний
+    mov     w10, #0                  // код
+    mov     w11, #0                  // первый код этой длины
+    mov     w13, #0                  // индекс в символах
+    mov     x14, #1                  // длина кода
+.Lif_dc_loop:
+    and     x9, x21, #1
+    lsr     x21, x21, #1
+    sub     x22, x22, #1
+    lsl     w10, w10, #1
+    orr     w10, w10, w9
+    ldr     w9, [x15, x14, lsl #2]
+    sub     w17, w10, w11
+    cmp     w17, w9
+    b.lo    .Lif_dc_found
+    add     w13, w13, w9
+    add     w11, w11, w9
+    lsl     w11, w11, #1
+    add     x14, x14, #1
+    cmp     x14, #15
+    b.ls    .Lif_dc_loop
+    adrp    x9, inf_acc              // символа нет: inf_err = 5
+    add     x9, x9, :lo12:inf_acc
+    str     x21, [x9]
+    adrp    x9, inf_cnt
+    add     x9, x9, :lo12:inf_cnt
+    str     x22, [x9]
+    adrp    x9, inf_out
+    add     x9, x9, :lo12:inf_out
+    str     x23, [x9]
+    adrp    x9, inf_in
+    add     x9, x9, :lo12:inf_in
+    str     x24, [x9]
+    b       .Lif_lit_bad
+.Lif_dc_found:
+    add     w13, w13, w17
+    ldr     w17, [x12, w13, uxtw #2] // символ расстояния
+    b       .Lif_fast_dist_base
+.Lif_fast_bad:
+    adrp    x9, inf_acc
+    add     x9, x9, :lo12:inf_acc
+    str     x21, [x9]
+    adrp    x9, inf_cnt
+    add     x9, x9, :lo12:inf_cnt
+    str     x22, [x9]
+    adrp    x9, inf_out
+    add     x9, x9, :lo12:inf_out
+    str     x23, [x9]
+    adrp    x9, inf_in
+    add     x9, x9, :lo12:inf_in
+    str     x24, [x9]
+    b       .Lif_lit_bad
+.Lif_fast_full:
+    // совпадение не влезает: предел проверен ДО записи, код 9 и возврат -2 —
+    // как у inf_copy_match (.Lcm_full)
+    adrp    x9, inf_acc
+    add     x9, x9, :lo12:inf_acc
+    str     x21, [x9]
+    adrp    x9, inf_cnt
+    add     x9, x9, :lo12:inf_cnt
+    str     x22, [x9]
+    adrp    x9, inf_out
+    add     x9, x9, :lo12:inf_out
+    str     x23, [x9]
+    adrp    x9, inf_in
+    add     x9, x9, :lo12:inf_in
+    str     x24, [x9]
+    b       .Lif_full
+.Lif_fast_far:
+    adrp    x9, inf_acc
+    add     x9, x9, :lo12:inf_acc
+    str     x21, [x9]
+    adrp    x9, inf_cnt
+    add     x9, x9, :lo12:inf_cnt
+    str     x22, [x9]
+    adrp    x9, inf_out
+    add     x9, x9, :lo12:inf_out
+    str     x23, [x9]
+    adrp    x9, inf_in
+    add     x9, x9, :lo12:inf_in
+    str     x24, [x9]
+    adrp    x9, inf_err
+    add     x9, x9, :lo12:inf_err
+    mov     w10, #6
+    str     w10, [x9]
+    b       .Lif_bad
+
 .Lif_match:
     sub     w10, w28, #257           // индекс символа длины
     adrp    x9, len_extra
@@ -1220,23 +1503,25 @@ inflate_body:
     bl      inf_copy_match
     b       .Lif_sym
 .Lif_sym_slow:
-    // прежний путь inf_fast_decode: хвост короче девяти бит, исчерпанный вход
-    // или код длиннее девяти бит; состояние возвращается в .bss
+    // точный путь inf_fast_decode: впритык к пределу вывода, меньше восьми
+    // байт во входе, код длиннее девяти бит или откат из быстрого совпадения.
+    // Состояние из регистров возвращается в .bss — его читают get_bits,
+    // inf_fast_decode, huff_decode и обёртки capi.
     adrp    x9, inf_acc
     add     x9, x9, :lo12:inf_acc
-    str     x23, [x9]
+    str     x21, [x9]
     adrp    x9, inf_cnt
     add     x9, x9, :lo12:inf_cnt
-    str     x24, [x9]
+    str     x22, [x9]
     adrp    x9, inf_out
     add     x9, x9, :lo12:inf_out
-    str     x25, [x9]
+    str     x23, [x9]
     adrp    x9, inf_in
     add     x9, x9, :lo12:inf_in
-    str     x26, [x9]
+    str     x24, [x9]
     mov     x0, x20
-    mov     x1, x21
-    mov     x2, x22
+    ldr     x1, [sp, #128]
+    ldr     x2, [sp, #136]
     bl      inf_fast_decode
     cmp     w0, #-1                  // ошибка: код уже в inf_err
     b.eq    .Lif_bad
@@ -1247,13 +1532,6 @@ inflate_body:
     b.hs    .Lif_lit_bad
     mov     w28, w0
     b       .Lif_match
-.Lif_sym_full:
-    adrp    x9, inf_out
-    add     x9, x9, :lo12:inf_out
-    str     x25, [x9]                // вывод не влез в предел inflate_lim
-    adrp    x9, inf_in
-    add     x9, x9, :lo12:inf_in
-    str     x26, [x9]
 .Lif_full:
     adrp    x9, inf_err
     add     x9, x9, :lo12:inf_err
@@ -1339,14 +1617,25 @@ inflate_body:
     sub     x0, x0, x19              // число записанных байт
     adrp    x9, inf_in
     add     x9, x9, :lo12:inf_in
-    ldr     x9, [x9]                 // первый байт за zlib-потоком
+    ldr     x9, [x9]                 // как перечитано дозаправкой цикла
+    adrp    x12, inf_cnt
+    add     x12, x12, :lo12:inf_cnt
+    ldr     x11, [x12]               // остаток в аккумуляторе
+    and     x13, x11, #7             // недобранные биты
+    sub     x11, x11, x13
+    lsr     x11, x11, #3             // целые байты, перечитанные вперёд
+    sub     x9, x9, x11              // первый байт за zlib-потоком
+    adrp    x14, inf_in
+    add     x14, x14, :lo12:inf_in
+    str     x9, [x14]
+    str     x13, [x12]               // остаток — только недобранные биты
     ldp     x27, x28, [sp, #96]
     ldp     x25, x26, [sp, #80]
     ldp     x23, x24, [sp, #64]
     ldp     x21, x22, [sp, #48]
     ldp     x19, x20, [sp, #32]
     ldp     x29, x30, [sp, #16]
-    add     sp, sp, #128
+    add     sp, sp, #192
     ret
 .Lif_adler_bad:
     adrp    x9, inf_err
@@ -1368,7 +1657,7 @@ inflate_body:
     ldp     x21, x22, [sp, #48]
     ldp     x19, x20, [sp, #32]
     ldp     x29, x30, [sp, #16]
-    add     sp, sp, #128
+    add     sp, sp, #192
     ret
 .Lif_hdr_err:
     adrp    x9, inf_err

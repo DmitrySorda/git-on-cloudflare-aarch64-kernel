@@ -542,17 +542,38 @@ delta_create_end:
     ret
 
 // --- копирование байт (внутренний): x0 = источник, x1 = приёмник, x2 = длина.
-// Меняет x0? нет (x0, x1 не трогает), x3, w4.
+// Блоками 16/8/4/2/1 байт (в x86-64 там rep movsb, у которого та же
+// последовательная семантика). Области не перекрываются: база, дельта и буфер
+// результата — разные буферы, а приёмник 16-байтного блока читается раньше,
+// чем пишется. Меняет x0, x1 (post-index), x3, x4, x2.
 .Lda_copy:
-    mov     x3, #0
-.Lda_cloop:
-    cmp     x3, x2
-    b.hs    .Lda_cdone
-    ldrb    w4, [x0, x3]
-    strb    w4, [x1, x3]
-    add     x3, x3, #1
-    b       .Lda_cloop
-.Lda_cdone:
+    cmp     x2, #16
+    b.lo    .Ldac8
+.Ldac16:
+    ldp     x3, x4, [x0], #16
+    stp     x3, x4, [x1], #16
+    sub     x2, x2, #16
+    cmp     x2, #16
+    b.hs    .Ldac16
+.Ldac8:
+    cmp     x2, #8
+    b.lo    .Ldac4
+    ldr     x3, [x0], #8
+    str     x3, [x1], #8
+    sub     x2, x2, #8
+.Ldac4:
+    tbz     x2, #2, .Ldac2
+    ldr     w3, [x0], #4
+    str     w3, [x1], #4
+.Ldac2:
+    tbz     x2, #1, .Ldac1
+    ldrh    w3, [x0], #2
+    strh    w3, [x1], #2
+.Ldac1:
+    tbz     x2, #0, .Ldacdone
+    ldrb    w3, [x0]
+    strb    w3, [x1]
+.Ldacdone:
     ret
 
 // --- apply: база плюс инструкции дают целевой объект ---

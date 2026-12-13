@@ -277,26 +277,52 @@ make_fixtures || die "фикстуры не создались"
 start_ours() { "$QEMU" -L "$SYSROOT" "$OURS" >/dev/null 2>&1; }
 start_git()  { "$QEMU" -L "$SYSROOT" "$GITBIN" --version >/dev/null 2>&1; }
 
-startup_median() {  # $1 = функция запуска
-  local i us
-  local -a t=()
+startup_min() {  # $1 = функция запуска; минимум из RUNS прогонов
+  local i us best=""
   "$1" >/dev/null 2>&1
-  for ((i = 0; i < RUNS; i++)); do t+=("$(time_one "$1")"); done
-  median "${t[@]}"
+  for ((i = 0; i < RUNS; i++)); do
+    us=$(time_one "$1")
+    if [ -z "$best" ] || [ "$us" -lt "$best" ]; then best=$us; fi
+  done
+  printf "%s" "$best"
 }
 
+# Старт меряется ТРИЖДЫ — до прогона по фикстурам, между ними и после, — и в
+# оценку работы идёт МИНИМУМ: это пол стоимости запуска (шум и загрузка машины
+# только добавляют), поэтому «работа = строка минус старт» перестаёт зависеть
+# от того, что машина делала в момент измерения старта. Одного замера не
+# хватало: старт git под qemu гулял 41..68 мс, и отношения работы от этого
+# уезжали на десятки процентов.
 STARTUP=$WORK/startup.tsv
-SU_OURS=$(startup_median start_ours)
-SU_GIT=$(startup_median start_git)
-printf "ours\t%s\n" "$SU_OURS" > "$STARTUP"
-printf "git\t%s\n" "$SU_GIT" >> "$STARTUP"
-echo "== старт под qemu (без работы): наш $((SU_OURS / 1000)) мс, git $((SU_GIT / 1000)) мс"
+STARTUP_RAW=$WORK/startup_raw.tsv
+: > "$STARTUP_RAW"
 
+startup_pass() {  # $1 = метка места замера; пишет строки в startup_raw.tsv
+  local o g
+  o=$(startup_min start_ours)
+  g=$(startup_min start_git)
+  printf "%s\tours\t%s\n" "$1" "$o" >> "$STARTUP_RAW"
+  printf "%s\tgit\t%s\n" "$1" "$g" >> "$STARTUP_RAW"
+}
+
+min_of_side() {  # $1 = сторона; минимум по всем замерам
+  awk -F"\t" -v side="$1"       '$2 == side { if (best == "" || $3 + 0 < best + 0) best = $3 } END { print best }'       "$STARTUP_RAW"
+}
+
+startup_pass start
 : > "$ROWS"
 bench_fixture packed "$FIX/packed"
+startup_pass middle
 bench_fixture loose "$FIX/loose"
 bench_fixture big "$FIX/big"
+startup_pass end
 bench_fixture ours "$FIX/ours"
+
+SU_OURS=$(min_of_side ours)
+SU_GIT=$(min_of_side git)
+printf "ours\t%s\n" "$SU_OURS" > "$STARTUP"
+printf "git\t%s\n" "$SU_GIT" >> "$STARTUP"
+echo "== старт под qemu (без работы, минимум из замеров): наш $((SU_OURS / 1000)) мс, git $((SU_GIT / 1000)) мс"
 
 # --- метаданные и таблица ------------------------------------------------
 # Отпечатки бинарей: minigit.c в основном проекте правят другие срезы, и
