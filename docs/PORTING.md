@@ -99,3 +99,20 @@
   `len_base`/`len_extra`/`dist_base`/`dist_extra`, 8 констант сжатия и
   `inf_cl_order` с x86-64 ядром. Подробный отчёт —
   `build/port-batch4-progress.md`.
+
+## 7. Прогон на реальном Android-устройстве (2026-12-13)
+
+Устройство: **HRY-LX1 (Huawei P10 Lite), Android 10, ABI arm64-v8a**, `uname -m` = aarch64.
+
+    ADB=~/Android/Sdk/platform-tools/adb scripts/device-test.sh
+
+Скрипт: `adb devices` → инфо устройства → push всех `harness_*` в
+`/data/local/tmp/minigit-aarch64` → `chmod 755` → запуск → PASS/FAIL по коду
+возврата. Итог: **10/10 PASS** — crc32 16, adler32 43, sha1 33, sha256 33,
+b64 93, ofsdelta 23, delta 155, huff 48, deflate 264, inflate 615 случаев.
+
+Харнессы статические, без libc: bionic не задействован, ядро чистое — это и
+есть проверка «настоящего» AArch64 без qemu-эмуляции.
+
+Запасной путь без отладки по USB: `build/device-pack.tgz` (10 статических
+харнессов + README) — скопировать на телефон и запустить в Termux.
