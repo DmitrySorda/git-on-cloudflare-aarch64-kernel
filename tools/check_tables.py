@@ -14,6 +14,38 @@ import sys
 import tempfile
 
 
+def elf_rodata(path):
+    """Читает .rodata прямо из ELF (без внешних утилит) — для объектов x86-64."""
+    blob = pathlib.Path(path).read_bytes()
+    if blob[:4] != b"\x7fELF":
+        raise SystemExit("%s: не ELF" % path)
+    is64 = blob[4] == 2
+    little = blob[5] == 1
+    if not (is64 and little):
+        raise SystemExit("%s: ожидается ELF64 little-endian" % path)
+    shoff = int.from_bytes(blob[0x28:0x30], "little")
+    shentsize = int.from_bytes(blob[0x3A:0x3C], "little")
+    shnum = int.from_bytes(blob[0x3C:0x3E], "little")
+    shstrndx = int.from_bytes(blob[0x3E:0x40], "little")
+    if shnum == 0 or shoff == 0:
+        raise SystemExit("%s: пустая таблица секций" % path)
+    # имена секций
+    strtab_base = shoff + shstrndx * shentsize
+    strtab_off = int.from_bytes(blob[strtab_base + 0x18:strtab_base + 0x20], "little")
+    strtab_size = int.from_bytes(blob[strtab_base + 0x20:strtab_base + 0x28], "little")
+    names = blob[strtab_off:strtab_off + strtab_size]
+    for index in range(shnum):
+        entry = blob[shoff + index * shentsize:shoff + (index + 1) * shentsize]
+        name_off = int.from_bytes(entry[0:4], "little")
+        offset = int.from_bytes(entry[0x18:0x20], "little")
+        size = int.from_bytes(entry[0x20:0x28], "little")
+        end = names.find(b"\0", name_off)
+        name = names[name_off:end].decode("ascii", "replace")
+        if name == ".rodata":
+            return blob[offset:offset + size]
+    raise SystemExit("%s: нет секции .rodata" % path)
+
+
 def dump_rodata(objcopy, obj, workdir):
     target = pathlib.Path(workdir) / (pathlib.Path(obj).stem + ".rodata")
     subprocess.run([str(objcopy), "--dump-section", ".rodata=" + str(target), str(obj)],
@@ -66,6 +98,35 @@ def crc32_table():
     return table
 
 
+def x86_huff_cl_order(path):
+    """cl_order из huff.asm: байты после «cl_order: db»."""
+    text = pathlib.Path(path).read_text(encoding="utf-8")
+    block = text.split("cl_order:")[1]
+    first = block.split("\n", 1)[0]
+    first = first.replace("db", "").strip()
+    values = [int(item.strip()) for item in first.split(",") if item.strip()]
+    return bytes(values)
+
+
+def x86_huff_defines(path):
+    """%define из huff.asm: число символов, предел бит и т.п."""
+    text = pathlib.Path(path).read_text(encoding="utf-8")
+    defines = {}
+    for match in re.finditer(r"^\s*%define\s+(\w+)\s+([0-9]+)\b", text, re.M):
+        defines[match.group(1)] = int(match.group(2))
+    return defines
+
+
+def x86_delta_equ(path):
+    """DELTA_* equ из delta.asm: разбираются только числовые значения."""
+    text = pathlib.Path(path).read_text(encoding="utf-8")
+    values = {}
+    # у equ в delta.asm бывают хвостовые комментарии — берём только число
+    for match in re.finditer(r"^\s*(\w+)\s+equ\s+(0x[0-9A-Fa-f]+|[0-9]+)\b", text, re.M):
+        values[match.group(1)] = int(match.group(2), 0)
+    return values
+
+
 def check(name, got, expected):
     if got == expected:
         print("  %-22s OK (%d значений)" % (name, len(expected)))
@@ -85,9 +146,12 @@ def main():
     parser.add_argument("--objdir", default="build")
     parser.add_argument("--x86dir", default="..")
     parser.add_argument("--objcopy", default="objcopy")
+    parser.add_argument("--x86objdir", default="build/x86",
+                        help="каталог с x86-64 объектами (nasm -f elf64)")
     args = parser.parse_args()
     objdir = pathlib.Path(args.objdir)
     x86dir = pathlib.Path(args.x86dir)
+    x86objdir = pathlib.Path(args.x86objdir)
 
     ok = True
     with tempfile.TemporaryDirectory(prefix="tables-") as workdir:
@@ -108,6 +172,45 @@ def main():
 
         rodata = dump_rodata(args.objcopy, objdir / "crc32.o", workdir)
         ok &= check("crc32_table[256]", words_le(rodata), crc32_table())
+
+        # --- Хаффман: таблица длин кодов и размеры алфавитов ---
+        # huff_cl_order — это таблица, которая целиком живёт в .rodata; сверяем
+        # и с текстом huff.asm, и побайтово с .rodata собранного x86-64 объекта.
+        cl_order = x86_huff_cl_order(x86dir / "src" / "huff.asm")
+        if len(cl_order) != 19:
+            raise SystemExit("huff.asm: в cl_order %d байт" % len(cl_order))
+        defines = x86_huff_defines(x86dir / "src" / "huff.asm")
+        needed = ("LIT_N", "DIST_N", "CLC_N", "MAX_BITS", "CLC_BITS")
+        if any(name not in defines for name in needed):
+            raise SystemExit("huff.asm: не все %s найдены" % (needed,))
+        a64_rodata = dump_rodata(args.objcopy, objdir / "huff.o", workdir)
+        ok &= check("huff cl_order[19]", a64_rodata[:19], cl_order)
+        words_huff = [
+            int.from_bytes(a64_rodata[19 + 4 * index:23 + 4 * index], "little")
+            for index in range(len(needed))
+        ]
+        ok &= check("huff алфавиты/биты", words_huff,
+                    [defines[name] for name in needed])
+        x86_rodata = elf_rodata(x86objdir / "huff.o")
+        ok &= check("huff .rodata x86-64", x86_rodata[:19], cl_order)
+
+        # --- дельта: DELTA_MAX_BASE/MIN_MATCH/DEPTH/HASH_MUL и производные ---
+        equ = x86_delta_equ(x86dir / "src" / "delta.asm")
+        wanted = ("DELTA_MAX_BASE", "DELTA_MIN_MATCH", "DELTA_DEPTH",
+                  "DELTA_HASH_MUL", "DELTA_GEN_BITS")
+        if any(name not in equ for name in wanted):
+            raise SystemExit("delta.asm: не все %s найдены" % (wanted,))
+        a64_rodata = dump_rodata(args.objcopy, objdir / "delta.o", workdir)
+        words_delta = [
+            int.from_bytes(a64_rodata[4 * index:4 * index + 4], "little")
+            for index in range(len(wanted) + 2)
+        ]
+        ok &= check("delta equ", words_delta[:len(wanted)],
+                    [equ[name] for name in wanted])
+        mask = (1 << equ["DELTA_GEN_BITS"]) - 1
+        limit = 1 << (32 - equ["DELTA_GEN_BITS"])
+        ok &= check("delta маска/предел поколений", words_delta[len(wanted):],
+                    [mask, limit])
 
     if not ok:
         print("check-tables: FAIL")

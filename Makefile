@@ -1,5 +1,6 @@
 # Сборка и прогон AArch64-ядра мини-гита.
-# Модули: crc32, adler32, sha1, sha256, b64. Всё — GNU as/ld для aarch64,
+# Модули: crc32, adler32, sha1, sha256, b64 (партия 2); ofsdelta, delta
+# (модуль 6) и huff (модуль 7а) — партия 3. Всё — GNU as/ld для aarch64,
 # запуск под qemu-aarch64 (user-mode), без libc.
 
 TC      := $(CURDIR)/build/toolchain/root/usr/bin
@@ -20,15 +21,24 @@ X86DIR  ?= $(CURDIR)/..
 
 export LD_LIBRARY_PATH := $(LIBDIR)
 
-MODULES     := crc32 adler32 sha1 sha256 b64
-VECINC      := $(addprefix $(BUILD)/vectors_,$(MODULES:=.inc))
+MODULES     := crc32 adler32 sha1 sha256 b64 ofsdelta delta huff
+# У crc32 свой набор векторов (build/vectors.inc, tools/vectors.py), у
+# остальных — build/vectors_<модуль>.inc из tools/vectors_<модуль>.py.
+VECSRC      := $(filter-out crc32,$(MODULES))
+VECINC      := $(BUILD)/vectors.inc $(addprefix $(BUILD)/vectors_,$(VECSRC:=.inc))
+# nasm-варианты тех же данных для драйвера x86-64 (пишутся теми же генераторами)
+VENASM      := $(BUILD)/vectors_ofsdelta_nasm.inc $(BUILD)/vectors_delta_nasm.inc \
+               $(BUILD)/vectors_huff_nasm.inc
 HARNESS     := $(addprefix $(BUILD)/harness_,$(MODULES))
 MODULE_OBJS := $(addprefix $(BUILD)/,$(MODULES:=.o))
 HARNESS_OBJS:= $(addsuffix .o,$(HARNESS))
+# x86-64 объекты ядра для дифференциала и сверки таблиц
+X86MODULES  := adler32 sha1 sha256 b64 crc32 ofsdelta delta deltaapply huff
 
 # Объекты модулей и .inc нужны целям check-tables/diff-x86: без .SECONDARY make
 # сносит их как «промежуточные» файлы шаблонных правил в конце прогона.
-.SECONDARY: $(MODULE_OBJS) $(HARNESS_OBJS) $(VECINC) $(BUILD)/a64diff $(BUILD)/a64diff.o
+.SECONDARY: $(MODULE_OBJS) $(HARNESS_OBJS) $(VECINC) $(VENASM) \
+            $(BUILD)/a64diff $(BUILD)/a64diff.o
 
 .PHONY: all test vectors check-tables diff-x86 bootstrap clean
 
@@ -45,6 +55,8 @@ vectors: $(VECINC)
 $(BUILD)/vectors.inc: tools/vectors.py | $(BUILD)
 	$(PYTHON) $< --out $@
 
+# Каждый генератор пишет свой GNU as .inc в $@ и nasm-вариант того же набора
+# данных в build/*_nasm.inc (пути по умолчанию внутри генератора).
 $(BUILD)/vectors_%.inc: tools/vectors_%.py | $(BUILD)
 	$(PYTHON) $< --out $@
 
@@ -71,33 +83,39 @@ test: $(HARNESS)
 
 # Дифференциальная сверка таблиц и констант с x86-64 ядром основного проекта
 # (только если он рядом лежит; иначе шаг честно пропускается).
-check-tables: $(addprefix $(BUILD)/,crc32.o sha256.o b64.o)
+# Пути Хаффмана и дельты сравниваются и по тексту NASM-исходника, и побайтово
+# с .rodata собранного x86-64 объекта — поэтому здесь собирается build/x86/huff.o.
+check-tables: $(addprefix $(BUILD)/,crc32.o sha256.o b64.o huff.o delta.o)
 	@if [ -f "$(X86DIR)/src/sha256.asm" ] && [ -f "$(X86DIR)/src/b64.asm" ]; then \
+	  mkdir -p $(BUILD)/x86; \
+	  $(NASM) -f elf64 -o $(BUILD)/x86/huff.o $(X86DIR)/src/huff.asm || exit 1; \
 	  $(PYTHON) tools/check_tables.py --objdir $(BUILD) --x86dir $(X86DIR) \
-	      --objcopy $(OBJCOPY); \
+	      --objcopy $(OBJCOPY) --x86objdir $(BUILD)/x86; \
 	else \
 	  echo "check-tables: SKIP — нет x86-64 ядра в $(X86DIR)"; \
 	fi
 
 # Дифференциальный прогон: оба ядра считают одинаковый набор случаев и печатают
-# сырой поток результатов, потоки сравниваются байт в байт.
-$(BUILD)/a64diff.o: tools/a64diff.S tests/harness_util.inc | $(BUILD)
-	$(AS) -o $@ $<
+# сырой поток результатов, потоки сравниваются байт в байт. Набор случаев —
+# один и тот же: сгенерированные .inc в двух диалектах (GNU as и nasm).
+$(BUILD)/a64diff.o: tools/a64diff.S tests/harness_util.inc $(VECINC) | $(BUILD)
+	$(AS) -I . -o $@ $<
 
 $(BUILD)/a64diff: $(BUILD)/a64diff.o $(MODULE_OBJS)
 	$(LD) -o $@ $^ -e _start
 
-diff-x86: $(BUILD)/a64diff
+diff-x86: $(BUILD)/a64diff $(VECINC) $(VENASM)
 	@if [ ! -f "$(X86DIR)/src/sha1.asm" ]; then \
 	  echo "diff-x86: SKIP — нет x86-64 ядра в $(X86DIR)"; exit 0; \
 	fi; \
 	mkdir -p $(BUILD)/x86; \
-	for m in adler32 sha1 sha256 b64 crc32; do \
+	for m in $(X86MODULES); do \
 	  $(NASM) -f elf64 -o $(BUILD)/x86/$$m.o $(X86DIR)/src/$$m.asm || exit 1; \
 	done; \
-	$(NASM) -f elf64 -o $(BUILD)/x86/x86diff.o tools/x86diff.asm || exit 1; \
-	$(X86LD) -o $(BUILD)/x86diff $(BUILD)/x86/x86diff.o \
-	  $(addprefix $(BUILD)/x86/,$(addsuffix .o,adler32 sha1 sha256 b64 crc32)) || exit 1; \
+	$(NASM) -f elf64 -o $(BUILD)/x86/x86stubs.o tools/x86stubs.asm || exit 1; \
+	$(NASM) -f elf64 -I $(BUILD)/ -o $(BUILD)/x86/x86diff.o tools/x86diff.asm || exit 1; \
+	$(X86LD) -o $(BUILD)/x86diff $(BUILD)/x86/x86diff.o $(BUILD)/x86/x86stubs.o \
+	  $(addprefix $(BUILD)/x86/,$(addsuffix .o,$(X86MODULES))) || exit 1; \
 	$(BUILD)/x86diff > $(BUILD)/diff_x86.bin || { echo "diff-x86: FAIL — драйвер x86-64 упал"; exit 1; }; \
 	$(QEMU) $(BUILD)/a64diff > $(BUILD)/diff_a64.bin || { echo "diff-x86: FAIL — драйвер AArch64 упал"; exit 1; }; \
 	echo "diff-x86: поток $$(wc -c < $(BUILD)/diff_x86.bin) байт"; \

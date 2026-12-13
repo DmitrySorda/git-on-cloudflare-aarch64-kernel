@@ -26,10 +26,16 @@ global _start
 %define OUT_LEN 512
 
 section .bss
-buf_a:   resb A_LEN
-buf_b:   resb B_LEN
-buf_out: resb OUT_LEN
-buf_tmp: resb 128
+buf_a:      resb A_LEN
+buf_b:      resb B_LEN
+buf_out:    resb 262144
+buf_tmp:    resb 8192
+apply_buf:  resb 70000
+big_base:   resb 262145
+big_tgt:    resb 4096
+lens_buf:   resb 512
+codes_buf:  resb 2048
+blcount_buf: resb 256
 
 section .rodata
 str_abc:  db "abc"
@@ -238,6 +244,310 @@ _start:
     mov     [r12], rax
     add     r12, 8
 
+    ; ===== дельта и OFS-расстояние (раскладка та же, что в tools/a64diff.S) =====
+    extern ofs_delta_distance
+    extern delta_varint
+    extern delta_insert_instr
+    extern delta_copy_instr
+    extern delta_emit_copies
+    extern delta_flush_literals
+    extern delta_match_len
+    extern delta_hash4
+    extern delta_create
+    extern delta_apply
+    extern delta_varint_at
+    extern huff_lengths
+    extern huff_codes
+
+    ; --- OFS-расстояние ---
+    lea     rbx, [ofs_tab]
+    mov     r13, [ofs_count]
+    xor     rbp, rbp
+.d_ofs:
+    cmp     rbp, r13
+    jae     .d_ofs_done
+    imul    r14, rbp, 24
+    add     r14, rbx
+    mov     qword [buf_tmp], 0
+    mov     rdi, [r14]
+    lea     rsi, [buf_tmp]
+    call    ofs_delta_distance
+    mov     [r12], rax
+    add     r12, 8
+    mov     rax, [buf_tmp]
+    mov     [r12], rax
+    add     r12, 8
+    inc     rbp
+    jmp     .d_ofs
+.d_ofs_done:
+
+    ; --- delta_varint ---
+    lea     rbx, [varint_tab]
+    mov     r13, [varint_count]
+    xor     rbp, rbp
+.d_varint:
+    cmp     rbp, r13
+    jae     .d_varint_done
+    imul    r14, rbp, 24
+    add     r14, rbx
+    mov     qword [buf_tmp], 0
+    mov     rdi, [r14]
+    lea     rsi, [buf_tmp]
+    call    delta_varint
+    mov     [r12], rax
+    add     r12, 8
+    mov     rax, [buf_tmp]
+    mov     [r12], rax
+    add     r12, 8
+    inc     rbp
+    jmp     .d_varint
+.d_varint_done:
+
+    ; --- delta_insert_instr ---
+    lea     rbx, [insert_tab]
+    mov     r13, [insert_count]
+    xor     rbp, rbp
+.d_insert:
+    cmp     rbp, r13
+    jae     .d_insert_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     edi, [r14 + 8]
+    mov     rsi, [r14 + 0]
+    lea     rdx, [buf_tmp]
+    call    delta_insert_instr
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_insert
+.d_insert_done:
+
+    ; --- delta_copy_instr ---
+    lea     rbx, [copy_tab]
+    mov     r13, [copy_count]
+    xor     rbp, rbp
+.d_copy:
+    cmp     rbp, r13
+    jae     .d_copy_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     edi, [r14 + 0]
+    mov     esi, [r14 + 8]
+    lea     rdx, [buf_tmp]
+    call    delta_copy_instr
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_copy
+.d_copy_done:
+
+    ; --- delta_emit_copies ---
+    lea     rbx, [emit_tab]
+    mov     r13, [emit_count]
+    xor     rbp, rbp
+.d_emit:
+    cmp     rbp, r13
+    jae     .d_emit_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     edi, [r14 + 0]
+    mov     esi, [r14 + 8]
+    lea     rdx, [buf_tmp]
+    call    delta_emit_copies
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_emit
+.d_emit_done:
+
+    ; --- delta_flush_literals ---
+    lea     rbx, [flush_tab]
+    mov     r13, [flush_count]
+    xor     rbp, rbp
+.d_flush:
+    cmp     rbp, r13
+    jae     .d_flush_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     rdi, [r14 + 0]
+    mov     esi, [r14 + 8]
+    lea     rdx, [buf_tmp]
+    call    delta_flush_literals
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_flush
+.d_flush_done:
+
+    ; --- delta_match_len ---
+    lea     rbx, [match_tab]
+    mov     r13, [match_count]
+    xor     rbp, rbp
+.d_match:
+    cmp     rbp, r13
+    jae     .d_match_done
+    imul    r14, rbp, 32
+    add     r14, rbx
+    mov     rdi, [r14 + 0]
+    mov     rsi, [r14 + 8]
+    mov     edx, [r14 + 16]
+    call    delta_match_len
+    mov     eax, eax
+    mov     [r12], rax
+    add     r12, 8
+    inc     rbp
+    jmp     .d_match
+.d_match_done:
+
+    ; --- delta_hash4 ---
+    lea     rbx, [hash_tab]
+    mov     r13, [hash_count]
+    xor     rbp, rbp
+.d_hash:
+    cmp     rbp, r13
+    jae     .d_hash_done
+    imul    r14, rbp, 16
+    add     r14, rbx
+    mov     edi, [r14 + 0]
+    call    delta_hash4
+    mov     eax, eax
+    mov     [r12], rax
+    add     r12, 8
+    inc     rbp
+    jmp     .d_hash
+.d_hash_done:
+
+    ; --- delta_create ---
+    lea     rbx, [create_tab]
+    mov     r13, [create_count]
+    xor     rbp, rbp
+.d_create:
+    cmp     rbp, r13
+    jae     .d_create_done
+    imul    r14, rbp, 56
+    add     r14, rbx
+    mov     rax, [r14 + 48]
+    test    rax, rax
+    jz      .d_create_stored
+    mov     rdi, [r14 + 8]
+    lea     rsi, [big_base]
+    call    .fill
+    mov     rdi, [r14 + 24]
+    lea     rsi, [big_tgt]
+    call    .fill
+    lea     rdi, [big_base]
+    mov     rsi, [r14 + 8]
+    lea     rdx, [big_tgt]
+    mov     rcx, [r14 + 24]
+    jmp     .d_create_call
+.d_create_stored:
+    mov     rdi, [r14 + 0]
+    mov     rsi, [r14 + 8]
+    mov     rdx, [r14 + 16]
+    mov     rcx, [r14 + 24]
+.d_create_call:
+    lea     r8, [buf_tmp]
+    call    delta_create
+    mov     [r12], rax
+    add     r12, 8
+    lea     rsi, [buf_tmp]
+    mov     rcx, rax
+    call    .copy_out
+    inc     rbp
+    jmp     .d_create
+.d_create_done:
+
+    ; --- delta_apply ---
+    lea     rbx, [apply_tab]
+    mov     r13, [apply_count]
+    xor     rbp, rbp
+.d_apply:
+    cmp     rbp, r13
+    jae     .d_apply_done
+    imul    r14, rbp, 64
+    add     r14, rbx
+    mov     rdi, [r14 + 0]
+    mov     rsi, [r14 + 8]
+    mov     rdx, [r14 + 16]
+    mov     rcx, [r14 + 24]
+    lea     r8, [apply_buf]
+    mov     r9, [r14 + 32]
+    call    delta_apply
+    mov     [r12], rax
+    add     r12, 8
+    cmp     rax, 0
+    jl      .d_apply_next
+    lea     rsi, [apply_buf]
+    mov     rcx, rax
+    call    .copy_out
+.d_apply_next:
+    inc     rbp
+    jmp     .d_apply
+.d_apply_done:
+
+    ; --- delta_varint_at ---
+    lea     rbx, [at_tab]
+    mov     r13, [at_count]
+    xor     rbp, rbp
+.d_at:
+    cmp     rbp, r13
+    jae     .d_at_done
+    imul    r14, rbp, 48
+    add     r14, rbx
+    mov     rdi, [r14 + 0]
+    mov     rsi, [r14 + 8]
+    mov     rdx, [r14 + 16]
+    call    delta_varint_at
+    mov     [r12], rax
+    mov     [r12 + 8], r8
+    mov     [r12 + 16], rdx
+    add     r12, 24
+    inc     rbp
+    jmp     .d_at
+.d_at_done:
+
+    ; --- Хаффман: длины и канонические коды ---
+    lea     rbx, [huff_tab]
+    mov     r13, [huff_count]
+    xor     rbp, rbp
+.d_huff:
+    cmp     rbp, r13
+    jae     .d_huff_done
+    imul    r14, rbp, 80
+    add     r14, rbx
+    mov     rdi, [r14 + 0]
+    mov     esi, [r14 + 8]
+    mov     edx, [r14 + 16]
+    lea     rcx, [lens_buf]
+    call    huff_lengths
+    mov     eax, eax
+    mov     [r12], rax
+    add     r12, 8
+    lea     rdi, [lens_buf]
+    mov     esi, [r14 + 8]
+    lea     rdx, [codes_buf]
+    lea     rcx, [blcount_buf]
+    call    huff_codes
+    lea     rsi, [lens_buf]
+    mov     rcx, [r14 + 8]
+    call    .copy_out
+    call    .emit_hcodes
+    inc     rbp
+    jmp     .d_huff
+.d_huff_done:
+
     ; записать поток результатов и выйти
     lea     rsi, [buf_out]
     mov     rdx, r12
@@ -250,4 +560,56 @@ _start:
     xor     edi, edi
     syscall
 
+; .copy_out: rsi = источник, rcx = длина — копирует в курсор r12.
+; .fill: rdi = длина, rsi = буфер -> buf[i] = (i*37+11) & 0xFF.
+; .emit_hcodes: r14 = запись таблицы — 4 байта кода на символ с длиной != 0.
+.copy_out:
+    test    rcx, rcx
+    jz      .copy_ret
+.copy_loop:
+    mov     al, [rsi]
+    mov     [r12], al
+    inc     rsi
+    inc     r12
+    dec     rcx
+    jnz     .copy_loop
+.copy_ret:
+    ret
+.fill:
+    xor     ecx, ecx
+.fill_loop:
+    cmp     rcx, rdi
+    jae     .fill_done
+    mov     eax, ecx
+    imul    eax, eax, 37
+    add     eax, 11
+    mov     [rsi + rcx], al
+    inc     rcx
+    jmp     .fill_loop
+.fill_done:
+    ret
+.emit_hcodes:
+    lea     rsi, [lens_buf]
+    lea     rdx, [codes_buf]
+    mov     rcx, [r14 + 8]
+    xor     r9, r9
+.ec_loop:
+    cmp     r9, rcx
+    jae     .ec_done
+    movzx   eax, byte [rsi + r9]
+    test    eax, eax
+    jz      .ec_next
+    mov     eax, [rdx + r9 * 4]
+    mov     [r12], eax
+    add     r12, 4
+.ec_next:
+    inc     r9
+    jmp     .ec_loop
+.ec_done:
+    ret
+
 section .note.GNU-stack noalloc noexec nowrite progbits
+
+%include "build/vectors_ofsdelta_nasm.inc"
+%include "build/vectors_delta_nasm.inc"
+%include "build/vectors_huff_nasm.inc"

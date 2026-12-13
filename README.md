@@ -22,6 +22,11 @@
 | sha1 | `src/sha1.S` | `sha1` | 33 |
 | sha256 | `src/sha256.S` | `sha256` | 33 |
 | b64 | `src/b64.S` | `b64_decode`, `b64_encode` | 93 |
+| ofsdelta | `src/ofsdelta.S` | `ofs_delta_distance` | 23 |
+| delta | `src/delta.S` | `delta_varint`, `delta_insert_instr`, `delta_copy_instr`, `delta_emit_copies`, `delta_flush_literals`, `delta_match_len`, `delta_hash4`, `delta_create`, `delta_apply`, `delta_varint_at` | 155 |
+| huff (7а) | `src/huff.S` | `huff_lengths`, `huff_pick_min`, `huff_codes` | 48 |
+
+Отчёт по партии 3 (модули 6 и 7а) — `build/port-batch3-progress.md`.
 
 ## Быстрый старт
 
