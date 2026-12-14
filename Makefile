@@ -59,7 +59,7 @@ X86MODULES  := adler32 sha1 sha256 b64 crc32 ofsdelta delta deltaapply huff \
 
 .PHONY: all test vectors check-tables diff-x86 bootstrap clean \
         driver test-capi check-frames integration android android-test batch7 \
-        bootstrap-sysroot bench-aarch64 bench-aarch64-phone
+        bootstrap-sysroot bench-aarch64 bench-aarch64-phone analyze
 
 all: test check-tables diff-x86
 
@@ -267,6 +267,12 @@ android-test:
 	scripts/android-build.sh --device
 
 batch7: test check-tables diff-x86 check-frames test-capi integration
+
+# Разбор кода (срез 42–43 основного проекта): все анализаторы по этому каталогу.
+# Скрипт лежит в основном проекте (tools/analyzers.sh), инструменты ставятся там же
+# (tools/analyzers-install.sh), каждый прогон идёт через tools/memguard.sh.
+analyze:
+	bash ../tools/analyzers.sh $(CURDIR)
 
 # clean не трогает build/toolchain (иначе снесёт скачанный кросс-инструментарий
 # и его .deb-ы: их повторное получение требует сети).
