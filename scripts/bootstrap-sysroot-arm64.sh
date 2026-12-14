@@ -56,7 +56,11 @@ if [ "$FORCE" = 1 ] || [ "$have_lists" = 0 ]; then
   timeout 600 apt-get $OPTS update || { echo "bootstrap-sysroot-arm64: apt-get update не прошёл (сеть?)" >&2; exit 2; }
 fi
 
-if [ "$FORCE" = 1 ] || [ ! -f "$DEBS"/git_*.deb ]; then
+have_debs=0
+for d in "$DEBS"/git_*.deb; do
+  [ -f "$d" ] && have_debs=1
+done
+if [ "$FORCE" = 1 ] || [ "$have_debs" = 0 ]; then
   # shellcheck disable=SC2086
   pkgs=$(apt-get $OPTS -s --no-install-recommends install git | awk "/^Inst /{print $2}")
   [ -n "$pkgs" ] || { echo "bootstrap-sysroot-arm64: apt не нашёл пакет git для arm64" >&2; exit 2; }

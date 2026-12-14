@@ -194,7 +194,7 @@ BIG
 # Репозиторий, который пишет НАШ мини-гит под qemu — реальный .git, но создан
 # не git-ом: так проверяется, что обе стороны меряются и на его данных.
 make_ours() {
-  local d=$1 i f sha blob tree commit parent="" tlist=$TMPHOST/tree.list
+  local d=$1 i f sha tree commit parent="" tlist=$TMPHOST/tree.list
   rm -rf "$d"
   mkdir -p "$d"
   "$QEMU" -L "$SYSROOT" "$OURS" init -q -b main "$d" || return 1

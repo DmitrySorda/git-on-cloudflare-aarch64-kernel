@@ -33,7 +33,12 @@ fi
 
 # Симлинк без версии: Makefile зовёт $(TC)/aarch64-linux-gnu-gcc.
 if [ ! -e "$TC/root/usr/bin/aarch64-linux-gnu-gcc" ]; then
-  v=$(ls "$TC/root/usr/bin/" 2>/dev/null | grep -o 'aarch64-linux-gnu-gcc-[0-9][0-9]*$' | head -1)
+  v=""
+  for c in "$TC"/root/usr/bin/aarch64-linux-gnu-gcc-[0-9]*; do
+    [ -e "$c" ] || continue
+    v=$(basename "$c")
+    break
+  done
   [ -n "$v" ] && ln -sf "$v" "$TC/root/usr/bin/aarch64-linux-gnu-gcc"
 fi
 [ -x "$TC/root/usr/bin/aarch64-linux-gnu-gcc" ] || {

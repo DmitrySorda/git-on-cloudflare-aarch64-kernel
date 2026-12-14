@@ -150,7 +150,6 @@ make_repo "$R"
 SHORT=$(git -C "$R" rev-parse --short=7 HEAD)
 BLOB=$(git -C "$R" rev-parse HEAD:a.txt)
 TREE=$(git -C "$R" rev-parse 'HEAD^{tree}')
-ANN=$(git -C "$R" rev-parse ann)
 
 echo 'integration: 1) чтение (rev-parse, cat-file, for-each-ref, rev-list, log, merge-base, show, ls-tree, count-objects, check-ref-format, fsck)'
 same "$R" 'rev-parse HEAD' rev-parse HEAD
